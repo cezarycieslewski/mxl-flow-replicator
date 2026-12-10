@@ -1,0 +1,30 @@
+# One agent on a real MXL host with an RDMA NIC (RoCE via `verbs`, or `efa` on AWS).
+# Run one copy on every server. Media functions on the host share /dev/shm/mxl with it.
+#
+#   FABRICS_NODE=10.130.40.12 docker compose -f deploy/docker-compose.host.yml up -d
+
+services:
+  mxl-replicator-agent:
+    image: ghcr.io/cezarycieslewski/mxl-flow-replicator:latest
+    network_mode: host          # fabric traffic and the Agent API use the host's interfaces
+    ipc: host
+    restart: unless-stopped
+    cap_add:
+      - IPC_LOCK                # RDMA memory registration
+      - SYS_NICE                # optional real-time scheduling
+    ulimits:
+      memlock: -1
+    devices:
+      - /dev/infiniband:/dev/infiniband
+    volumes:
+      - /dev/shm/mxl:/dev/shm/mxl   # the host's MXL domain (must be tmpfs)
+    environment:
+      AGENT_NODE_ID: ${AGENT_NODE_ID:-}
+      AGENT_LISTEN: 0.0.0.0:8080
+      MXL_DOMAINS: /dev/shm/mxl
+      FABRICS_PROVIDER: ${FABRICS_PROVIDER:-verbs}
+      FABRICS_NODE: ${FABRICS_NODE:?set FABRICS_NODE to this host's fabric NIC address}
+      FABRICS_INTERFACE_ALLOWLIST: ${FABRICS_NODE}
+      FABRICS_TARGET_PORTS: 23500-23599
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN:-}
+      LOG_FORMAT: json

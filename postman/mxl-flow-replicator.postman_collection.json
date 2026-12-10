@@ -1,0 +1,1613 @@
+{
+  "info": {
+    "_postman_id": "f1266904-5173-5bfb-b94e-77b9ca821af4",
+    "name": "MXL Flow Replicator \u2014 Agent API",
+    "description": "Plays the **controller** against two MXL Flow Replicator agents: A (source host) and B (destination host).\n\nRun folders 0 \u2192 5 in order with the Collection Runner for a full replication cycle: discovery, a test source on A, target on B, initiator on A, attach, delivery check on B, teardown.\n\nVariables (collection level): `agentA`, `agentB` (base URLs), `provider` (`tcp` for the docker-compose demo, `verbs` or `efa` on RDMA hosts), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{apiToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "agentA",
+      "value": "http://localhost:8081"
+    },
+    {
+      "key": "agentB",
+      "value": "http://localhost:8082"
+    },
+    {
+      "key": "provider",
+      "value": "tcp"
+    },
+    {
+      "key": "apiToken",
+      "value": ""
+    },
+    {
+      "key": "domainA",
+      "value": ""
+    },
+    {
+      "key": "domainB",
+      "value": ""
+    },
+    {
+      "key": "flowId",
+      "value": ""
+    },
+    {
+      "key": "flowDef",
+      "value": "{}"
+    },
+    {
+      "key": "testSourceId",
+      "value": ""
+    },
+    {
+      "key": "targetId",
+      "value": ""
+    },
+    {
+      "key": "targetInfoJson",
+      "value": "\"\""
+    },
+    {
+      "key": "initiatorId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "0. Agent health",
+      "description": "Liveness, identity and Prometheus metrics of both agents. Not protected by the API token.",
+      "item": [
+        {
+          "name": "A \u00b7 Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/healthz",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "healthz"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test('status ok', () => pm.expect(pm.response.json().status).to.eql('ok'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Info",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/info",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "info"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const j = pm.response.json();",
+                  "pm.test('MXL loaded', () => pm.expect(j.mxlVersion).to.be.a('string'));",
+                  "if (!j.testSourcesEnabled) console.warn('Agent A has AGENT_ENABLE_TEST_SOURCES=false: folder 2 will fail; create the source flow with a real media function instead.');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B \u00b7 Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/healthz",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "healthz"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B \u00b7 Info",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/info",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "info"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "1. Discovery",
+      "description": "What a controller reads from each node: fabric interfaces, MXL domains and the flows in them.\n\nSaves `domainA` and `domainB` (first domain of each agent) for the next folders.",
+      "item": [
+        {
+          "name": "A \u00b7 List fabric interfaces",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/interfaces",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "interfaces"
+              ]
+            },
+            "description": "`mxlFabricsGetInterfaces`: provider, node address and capabilities. Filter with `?provider=verbs&node=10.0.0.1`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const j = pm.response.json();",
+                  "pm.test('has interfaces', () => pm.expect(j.interfaces.length).to.be.above(0));",
+                  "console.log(j.interfaces.map(i => `${i.provider} ${i.node}`).join('\\n'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B \u00b7 List fabric interfaces (tcp)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/interfaces?provider={{provider}}",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "interfaces"
+              ],
+              "query": [
+                {
+                  "key": "provider",
+                  "value": "{{provider}}"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 List domains",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/domains",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const d = pm.response.json().domains;",
+                  "pm.test('one or more domains', () => pm.expect(d.length).to.be.above(0));",
+                  "pm.collectionVariables.set('domainA', d[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B \u00b7 List domains",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/domains",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const d = pm.response.json().domains;",
+                  "pm.collectionVariables.set('domainB', d[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Get domain",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/domains/{{domainA}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains",
+                "{{domainA}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test('domain on tmpfs', () => pm.expect(pm.response.json().isTmpfs).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 List flows in domain",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/domains/{{domainA}}/flows",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains",
+                "{{domainA}}",
+                "flows"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Test source on A (optional)",
+      "description": "Writes a synthetic 1080p50 v210 video flow into domain A, so there is something to replicate. Needs `AGENT_ENABLE_TEST_SOURCES=true` on agent A. Skip this folder and set `flowId` by hand to replicate a real flow.\n\nSaves `testSourceId` and `flowId`.",
+      "item": [
+        {
+          "name": "A \u00b7 Create video test source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/test-sources",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "test-sources"
+              ]
+            },
+            "description": "`kind`: `video` (1080p v210), `audio` (float32, `channelCount`) or `data` (video/smpte291). Or pass a full `flowDef`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"kind\": \"video\",\n  \"label\": \"CAM1 test\",\n  \"grainRate\": {\n    \"numerator\": 50,\n    \"denominator\": 1\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('testSourceId', j.id);",
+                  "pm.collectionVariables.set('flowId', j.flowId);",
+                  "pm.test('writing', () => pm.expect(j.state).to.eql('ACTIVE'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Get test source",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/test-sources/{{testSourceId}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "test-sources",
+                "{{testSourceId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Give the data path time to move some grains.",
+                  "setTimeout(() => {}, 1000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test('grains written', () => pm.expect(pm.response.json().stats.units).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Replicate flow A \u2192 B (controller workflow)",
+      "description": "The six steps from the specification, in order. The destination is prepared first, because only target setup produces the `TargetInfo` the source needs.\n\n1. Read the source flow definition on A\n2. Create the target (replica flow + Fabrics target) on B \u2192 `targetInfo`\n3. Create (or reuse) the initiator for the flow on A\n4. Attach B's `targetInfo` to A's initiator\n5. Verify on B that grains arrive\n\nRun the whole folder with the Collection Runner. Saves `flowDef`, `targetId`, `targetInfoJson`, `initiatorId`.",
+      "item": [
+        {
+          "name": "3.1 A \u00b7 Get source flow",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/domains/{{domainA}}/flows/{{flowId}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains",
+                "{{domainA}}",
+                "flows",
+                "{{flowId}}"
+              ]
+            },
+            "description": "Ring geometry, head index and the current TAI index. `headIndex` close to `currentIndex` means the source is live."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const j = pm.response.json();",
+                  "pm.test('replicable format', () => pm.expect(j.replicable).to.eql(true));",
+                  "pm.test('has a writer', () => pm.expect(j.active).to.eql(true));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.2 A \u00b7 Get source flow definition",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/domains/{{domainA}}/flows/{{flowId}}/definition",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains",
+                "{{domainA}}",
+                "flows",
+                "{{flowId}}",
+                "definition"
+              ]
+            },
+            "description": "The exact `flow_def.json`. The replica must use it unchanged: MXL Fabrics does not check media formats."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.collectionVariables.set('flowDef', JSON.stringify(pm.response.json()));",
+                  "pm.test('definition has the flow id', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('flowId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.3 B \u00b7 Create target (replica)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets"
+              ]
+            },
+            "description": "Creates the replica flow in domain B with the source definition (same flow id), wraps its writer in a Fabrics target and returns `targetInfo`. `interface.node` / `interface.service` are optional: by default the agent uses `FABRICS_NODE` and a port from `FABRICS_TARGET_PORTS`.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainB}}\",\n  \"flowDef\": {{flowDef}},\n  \"flowOptions\": { \"urn:x-mxl:option:history_duration/v1.0\": 200000000 },\n  \"interface\": { \"provider\": \"{{provider}}\" },\n  \"label\": \"replication CAM1 A to B\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('targetId', j.id);",
+                  "pm.collectionVariables.set('targetInfoJson', JSON.stringify(j.targetInfo));",
+                  "pm.test('target ready', () => pm.expect(j.state).to.be.oneOf(['READY', 'ACTIVE']));",
+                  "pm.test('target info present', () => pm.expect(j.targetInfo.length).to.be.above(10));",
+                  "console.log('target listens on', j.interface.provider, j.interface.node, j.interface.service);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.4 A \u00b7 Create initiator",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators"
+              ]
+            },
+            "description": "Idempotent per (flow, provider, node): a second call returns the same initiator with 200, which is how fan-out to more destinations works.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"flowId\": \"{{flowId}}\",\n  \"interface\": {\n    \"provider\": \"{{provider}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200 or 201', () => pm.expect(pm.response.code).to.be.oneOf([200, 201]));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('initiatorId', j.id);",
+                  "pm.test('201 = new, 200 = existing initiator reused', () => true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.5 A \u00b7 Attach target to initiator",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/{{initiatorId}}/targets",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "{{initiatorId}}",
+                "targets"
+              ]
+            },
+            "description": "Relays B's `targetInfo` to A (`mxlFabricsInitiatorAddTarget`). `targetRef` is the controller's handle for this destination; using the remote target id keeps it unique.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"targetInfo\": {{targetInfoJson}},\n  \"targetRef\": \"{{targetId}}\",\n  \"label\": \"node-b\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 202', () => pm.expect(pm.response.code).to.be.oneOf([202]));",
+                  "pm.test('attaching', () => pm.expect(pm.response.json().state).to.be.oneOf(['ATTACHING', 'ATTACHED']));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.6 A \u00b7 Get initiator",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/{{initiatorId}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "{{initiatorId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Give the data path time to move some grains.",
+                  "setTimeout(() => {}, 1500);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const j = pm.response.json();",
+                  "pm.test('initiator active', () => pm.expect(j.state).to.eql('ACTIVE'));",
+                  "pm.test('target attached', () => pm.expect(j.targets.map(t => t.state)).to.include('ATTACHED'));",
+                  "pm.test('grains sent', () => pm.expect(j.stats.units).to.be.above(0));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.7 B \u00b7 Get target (delivery check)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets/{{targetId}}",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets",
+                "{{targetId}}"
+              ]
+            },
+            "description": "The authoritative delivery check: the destination's committed grain counter and latency (current TAI index minus last committed index)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Give the data path time to move some grains.",
+                  "setTimeout(() => {}, 1000);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const j = pm.response.json();",
+                  "pm.test('target ACTIVE', () => pm.expect(j.state).to.eql('ACTIVE'));",
+                  "pm.test('grains committed on B', () => pm.expect(j.stats.units).to.be.above(0));",
+                  "pm.test('latency at most 2 grains', () => pm.expect(j.stats.latency).to.be.at.most(2));",
+                  "console.log(`B committed ${j.stats.units} grains, latency ${j.stats.latency}`);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.8 B \u00b7 Get replica flow",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/domains/{{domainB}}/flows/{{flowId}}",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains",
+                "{{domainB}}",
+                "flows",
+                "{{flowId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const j = pm.response.json();",
+                  "pm.test('replica has a writer', () => pm.expect(j.active).to.eql(true));",
+                  "pm.test('replica head near now', () => pm.expect(j.currentIndex - j.headIndex).to.be.at.most(3));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "3.9 B \u00b7 Metrics",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/metrics",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "metrics"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "pm.test('target series present', () => pm.expect(pm.response.text()).to.include('role=\"target\"'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Monitor",
+      "description": "Read-only views a controller polls. For push updates use `GET /agent/v1/events`, a Server-Sent Events stream (in folder 7; open it in a browser, with `curl -N`, or on its own in Postman).",
+      "item": [
+        {
+          "name": "A \u00b7 List initiators",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 List attached targets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/{{initiatorId}}/targets",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "{{initiatorId}}",
+                "targets"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Get attached target",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/{{initiatorId}}/targets/{{targetId}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "{{initiatorId}}",
+                "targets",
+                "{{targetId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B \u00b7 List targets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Metrics",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/metrics",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "metrics"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5. Teardown",
+      "description": "Reverse order: stop sending first, then remove the receiver. Deleting the target releases the replica's writer, so MXL removes the replica flow.",
+      "item": [
+        {
+          "name": "5.1 A \u00b7 Detach target",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/{{initiatorId}}/targets/{{targetId}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "{{initiatorId}}",
+                "targets",
+                "{{targetId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () => pm.expect(pm.response.code).to.be.oneOf([204]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.2 A \u00b7 Delete initiator",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/{{initiatorId}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "{{initiatorId}}"
+              ]
+            },
+            "description": "Refused with 409 while targets are attached, unless `?force=true`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () => pm.expect(pm.response.code).to.be.oneOf([204]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.3 B \u00b7 Delete target",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets/{{targetId}}",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets",
+                "{{targetId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204', () => pm.expect(pm.response.code).to.be.oneOf([204]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.4 A \u00b7 Delete test source",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/test-sources/{{testSourceId}}",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "test-sources",
+                "{{testSourceId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 204 or 404', () => pm.expect(pm.response.code).to.be.oneOf([204, 404]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "6. Error cases",
+      "description": "Each returns RFC 9457 problem details: `{type, title, status, detail, mxlStatus?}`.",
+      "item": [
+        {
+          "name": "B \u00b7 Event flow is refused (422)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainB}}\",\n  \"flowDef\": {\n    \"id\": \"11111111-2222-3333-4444-555555555555\",\n    \"format\": \"urn:x-nmos:format:event\",\n    \"label\": \"events\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 422', () => pm.expect(pm.response.code).to.be.oneOf([422]));",
+                  "pm.test('unsupported-format', () => pm.expect(pm.response.json().type).to.eql('unsupported-format'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Unknown flow (404)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"flowId\": \"00000000-0000-0000-0000-000000000000\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 404', () => pm.expect(pm.response.code).to.be.oneOf([404]));",
+                  "pm.test('flow-not-found', () => pm.expect(pm.response.json().type).to.eql('flow-not-found'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Unknown domain (404)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/domains/00000000-0000-0000-0000-000000000000/flows",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "domains",
+                "00000000-0000-0000-0000-000000000000",
+                "flows"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 404', () => pm.expect(pm.response.code).to.be.oneOf([404]));",
+                  "pm.test('domain-not-found', () => pm.expect(pm.response.json().type).to.eql('domain-not-found'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B \u00b7 Invalid flow definition (400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainB}}\",\n  \"flowDef\": {\n    \"label\": \"no id\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 400', () => pm.expect(pm.response.code).to.be.oneOf([400]));",
+                  "pm.test('invalid-flow-definition', () => pm.expect(pm.response.json().type).to.eql('invalid-flow-definition'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Unknown initiator (404)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/00000000-0000-0000-0000-000000000000",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "00000000-0000-0000-0000-000000000000"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 404', () => pm.expect(pm.response.code).to.be.oneOf([404]));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "7. More scenarios",
+      "description": "Not part of the happy path. Run individually after adjusting variables.",
+      "item": [
+        {
+          "name": "A \u00b7 Create audio test source (2 ch float32)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/test-sources",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "test-sources"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"kind\": \"audio\",\n  \"label\": \"MIC1 test\",\n  \"channelCount\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "pm.collectionVariables.set('testSourceId', pm.response.json().id);",
+                  "pm.collectionVariables.set('flowId', pm.response.json().flowId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 Create data test source (ST 291)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/test-sources",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "test-sources"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"kind\": \"data\",\n  \"label\": \"ANC test\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 201', () => pm.expect(pm.response.code).to.be.oneOf([201]));",
+                  "pm.collectionVariables.set('testSourceId', pm.response.json().id);",
+                  "pm.collectionVariables.set('flowId', pm.response.json().flowId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "A \u00b7 List test sources",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/test-sources",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "test-sources"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "B \u00b7 Create target on a fixed NIC and port (verbs)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets"
+              ]
+            },
+            "description": "For RDMA hosts: bind the target to the fabric NIC address and a chosen port.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainB}}\",\n  \"flowDef\": {{flowDef}},\n  \"interface\": { \"provider\": \"verbs\", \"node\": \"10.130.40.21\", \"service\": \"23550\" }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": []
+        },
+        {
+          "name": "A \u00b7 Create initiator on a fixed NIC (verbs)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"flowId\": \"{{flowId}}\",\n  \"interface\": {\n    \"provider\": \"verbs\",\n    \"node\": \"10.130.40.12\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": []
+        },
+        {
+          "name": "A \u00b7 Event stream (SSE)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/events",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "events"
+              ]
+            },
+            "description": "Long-lived stream. Each event: `{kind, objectId, state, detail, nodeId, timestamp}`. It never ends: open it manually, not in the Collection Runner."
+          },
+          "event": []
+        },
+        {
+          "name": "A \u00b7 Force-delete initiator with targets",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators/{{initiatorId}}?force=true",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators",
+                "{{initiatorId}}"
+              ],
+              "query": [
+                {
+                  "key": "force",
+                  "value": "true"
+                }
+              ]
+            },
+            "description": ""
+          },
+          "event": []
+        }
+      ]
+    }
+  ]
+}

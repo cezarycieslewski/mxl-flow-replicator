@@ -1,0 +1,41 @@
+[package]
+name = "mxl-flow-replicator"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+description = "Node agent that replicates MXL flows between hosts over MXL Fabrics (libfabric), controlled through a REST Agent API"
+publish = false
+
+[[bin]]
+name = "mxl-replicator-agent"
+path = "src/main.rs"
+
+[dependencies]
+# MXL Rust bindings, pinned to the commit the specification was written against.
+# `mxl-not-built` makes the build generate bindings from the headers only: the agent loads
+# libmxl.so and libmxl-fabrics.so at runtime (paths are configurable), so the C++ SDK is
+# built separately (see Dockerfile).
+mxl = { git = "https://github.com/dmf-mxl/mxl", rev = "816486b1788d182ac315097425d517430b898975", features = [
+    "mxl-fabrics-ofi",
+    "mxl-not-built",
+] }
+
+anyhow = "1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+gethostname = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower-http = { version = "0.6", features = ["trace", "cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

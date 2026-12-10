@@ -1,0 +1,54 @@
+# Two agents on one machine, each with its own MXL domain, connected over the libfabric
+# `tcp` provider on a private bridge network. Agent A has test sources enabled, so the whole
+# controller workflow can be exercised with the Postman collection.
+#
+#   docker compose up --build
+#   Agent A (source):      http://localhost:8081/agent/v1
+#   Agent B (destination): http://localhost:8082/agent/v1
+
+x-agent: &agent
+  build: .
+  image: mxl-flow-replicator:local
+  shm_size: 2gb          # MXL domain lives in /dev/shm/mxl; 1080p50 with 200 ms history needs ~55 MB per flow
+  restart: unless-stopped
+  environment: &env
+    FABRICS_PROVIDER: tcp
+    AGENT_ENABLE_TEST_SOURCES: "true"
+    LOG_FORMAT: text
+    RUST_LOG: info,tower_http=warn
+    # AGENT_API_TOKEN: change-me   # uncomment to require "Authorization: Bearer change-me"
+
+services:
+  agent-a:
+    <<: *agent
+    hostname: node-a
+    environment:
+      <<: *env
+      AGENT_NODE_ID: node-a
+      MXL_DOMAINS: studio-a=/dev/shm/mxl
+      FABRICS_NODE: 172.28.0.11
+    networks:
+      fabric:
+        ipv4_address: 172.28.0.11
+    ports:
+      - "8081:8080"
+
+  agent-b:
+    <<: *agent
+    hostname: node-b
+    environment:
+      <<: *env
+      AGENT_NODE_ID: node-b
+      MXL_DOMAINS: studio-b=/dev/shm/mxl
+      FABRICS_NODE: 172.28.0.12
+    networks:
+      fabric:
+        ipv4_address: 172.28.0.12
+    ports:
+      - "8082:8080"
+
+networks:
+  fabric:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
