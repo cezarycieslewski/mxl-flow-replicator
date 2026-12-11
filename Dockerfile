@@ -36,9 +36,14 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir src && echo 'fn main() {}' > src/main.rs \
     && cargo build --release --locked \
-    && rm -rf src target/release/mxl-replicator-agent target/release/deps/mxl_replicator_agent-*
+    && rm -rf src
 COPY src ./src
-RUN cargo build --release --locked && strip target/release/mxl-replicator-agent
+# Drop the placeholder's artifacts and fingerprints so the real sources are always compiled,
+# whatever timestamps COPY gave them; then refuse to ship anything but the agent.
+RUN cargo clean --release -p mxl-flow-replicator \
+    && cargo build --release --locked \
+    && ./target/release/mxl-replicator-agent --version | grep -q mxl-replicator-agent \
+    && strip target/release/mxl-replicator-agent
 
 # ---------------------------------------------------------------------------------------------
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
