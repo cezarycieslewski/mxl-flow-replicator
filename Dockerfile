@@ -42,8 +42,8 @@ COPY src ./src
 # whatever timestamps COPY gave them; then refuse to ship anything but the agent.
 RUN cargo clean --release -p mxl-flow-replicator \
     && cargo build --release --locked \
-    && ./target/release/mxl-replicator-agent --version | grep -q mxl-replicator-agent \
-    && strip target/release/mxl-replicator-agent
+    && strip target/release/mxl-replicator-agent \
+    && ./target/release/mxl-replicator-agent --version | grep mxl-replicator-agent
 
 # ---------------------------------------------------------------------------------------------
 FROM ubuntu:${UBUNTU_VERSION} AS runtime
