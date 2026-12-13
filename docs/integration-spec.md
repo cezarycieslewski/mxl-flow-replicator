@@ -113,6 +113,8 @@ curl -s -X DELETE $B/agent/v1/targets/$targetId
 
 The Postman collection in the repository (`postman/mxl-flow-replicator.postman_collection.json`) runs the same sequence across three hosts, with variables and assertions: discovery on A, B and C (folders 0 and 1), A → B (folder 2), A → C through the same initiator (folder 3), and teardown (folder 5). Use it as an executable reference while building the integration; the `aws-efa` and `on-prem-verbs` environments match the two deployments.
 
+A complete reference implementation of this workflow, including the repair loop from Orchestrator logic, is the orchestration simulator in the repository (`orchestrator/`, image `ghcr.io/cezarycieslewski/mxl-flow-orchestrator`): a web UI where you pick a flow, a destination host and a destination domain, press Connect, and later Disconnect. Its activity panel shows each Agent API call with the workflow step it belongs to.
+
 ## Agent API reference
 
 Base path `/agent/v1`, JSON in and out, field names in camelCase. When the agent runs with `AGENT_API_TOKEN`, every `/agent/v1` call needs `Authorization: Bearer <token>`; `/healthz` and `/metrics` never do. Long operations return when the object is set up (a few hundred milliseconds); nothing is asynchronous except attachment, which returns `202`.

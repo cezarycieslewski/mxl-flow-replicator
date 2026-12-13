@@ -2,7 +2,7 @@
 
 Node agent that copies [MXL](https://github.com/dmf-mxl/mxl) flows from a domain on one server into a domain on another server, over **MXL Fabrics**, which runs on libfabric and uses RDMA writes: the `efa` provider on AWS and `verbs` (RoCE or InfiniBand) on premises. The libfabric `tcp` provider also works, without RDMA, for testing. It implements the **Agent API** of the *MXL Flow Replication Control API* specification: one agent per host owns every MXL and Fabrics object, and a controller drives agents over REST.
 
-A Postman collection in [`postman/`](postman/) plays the controller across three hosts, so you can run a full replication without writing one. Specifications and guides are in [`docs/`](docs/README.md).
+A Postman collection in [`postman/`](postman/) plays the controller across three hosts, so you can run a full replication without writing one. Specifications and guides are in [`docs/`](docs/README.md); a web-based orchestration simulator is in [`orchestrator/`](orchestrator/README.md).
 
 ```
  controller (Postman)            REST /agent/v1
@@ -41,9 +41,13 @@ The agent always uses libfabric; the *provider* is the libfabric back end for th
 | AWS (EFA-enabled instances) | `efa` | Leave unset |
 | Other clouds with RDMA | The libfabric provider of that cloud's RDMA NIC (often `verbs`); check with `fi_info -l` on the instance | As that provider needs |
 | On premises (COTS servers with RoCE or InfiniBand NICs, e.g. NVIDIA ConnectX) | `verbs` | IP of the RDMA NIC's netdev, when the host has more than one RDMA port |
-| Test set-ups without RDMA (laptop, CI, docker compose) | `tcp` | IP of the NIC to use |
+| Development without RDMA hardware | `tcp` | IP of the NIC to use |
 
 `auto` (the default) picks the best RDMA interface, `efa` before `verbs`, and never falls back to `tcp` or `shm`: on a host without RDMA it answers `422 interface-not-found` until `tcp` is named explicitly. Both ends of one replication must use the same provider.
+
+## Orchestration simulator
+
+[`orchestrator/`](orchestrator/README.md) is a containerised orchestration system with a web UI: it lists the domains and flows on every host, starts a replication when you pick a flow, a destination host and a destination domain and press **Connect**, and tears down that replication on **Disconnect**. It uses only the Agent API, as the integration specification describes, and repairs replications after agent restarts. Image: `ghcr.io/cezarycieslewski/mxl-flow-orchestrator`.
 
 ## Testing with Postman (three hosts)
 
@@ -52,32 +56,10 @@ The collection in [`postman/`](postman/) plays the controller against three agen
 1. Import `postman/mxl-flow-replicator.postman_collection.json` and one environment:
    - `aws-efa.postman_environment.json`: AWS instances, provider `efa`
    - `on-prem-verbs.postman_environment.json`: on-premises hosts, provider `verbs`
-   - `docker-compose-local.postman_environment.json`: the local test set-up below, provider `tcp`
 2. Set `agentA`, `agentB` and `agentC` to the three agents' URLs. A media function on A must be writing the flow to replicate: set `sourceFlowId` to choose it, or leave it empty to use the first active flow on A.
 3. Run folders **0 → 5** with the Collection Runner: health, discovery, A → B, A → C, monitor, teardown. For a single destination run 0, 1, 2 (or 3), then 5.
 
 Folder 6 checks error responses and creates nothing; folder 7 holds single requests (fixed RDMA port, event stream, force delete).
-
-## Local test set-up (docker compose, one machine, tcp)
-
-```bash
-docker compose up --build        # agents A, B, C on :8081, :8082, :8083
-```
-
-The collection does not create flows. On this set-up, start a synthetic source on A first (test sources are enabled in the compose file only):
-
-```bash
-DOMAIN_A=$(curl -s localhost:8081/agent/v1/domains | jq -r '.domains[0].id')
-curl -s -X POST localhost:8081/agent/v1/test-sources -H 'content-type: application/json' \
-  -d "{\"domainId\":\"$DOMAIN_A\",\"kind\":\"video\"}"      # or "audio", "data"
-```
-
-Then run the collection with the `docker-compose-local` environment. Without Postman, `scripts/e2e-local.sh` runs one A → B cycle:
-
-```bash
-AGENT_A=http://localhost:8081 AGENT_B=http://localhost:8082 scripts/e2e-local.sh          # video
-KIND=audio scripts/e2e-local.sh
-```
 
 The first image build compiles libfabric, MXL and the agent (about 10–15 minutes). CI publishes the image as `ghcr.io/<owner>/mxl-flow-replicator`.
 

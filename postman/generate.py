@@ -3,8 +3,8 @@
 
     python3 postman/generate.py
 
-Writes postman/mxl-flow-replicator.postman_collection.json and three environments
-(AWS/efa, on-premises/verbs, local tcp test set-up), each with three agents: A is the
+Writes postman/mxl-flow-replicator.postman_collection.json and two environments
+(AWS/efa, on-premises/verbs), each with three agents: A is the
 source host, B and C are destination hosts.
 """
 import json
@@ -264,7 +264,7 @@ collection = {
             "Run folders 0 → 5 in order with the Collection Runner: health, discovery, A → B, A → C, monitor, teardown. "
             "For one destination only, run 0, 1, then 2 (or 3), then 5.\n\n"
             "**Before running:** a media function on A must be writing the flow to replicate. Set `sourceFlowId` to choose it, or leave it empty to use the first active flow on A.\n\n"
-            "Environment variables: `agentA`, `agentB`, `agentC` (base URLs), `provider` (`efa` on AWS, `verbs` on premises, `tcp` only for the local test set-up), "
+            "Environment variables: `agentA`, `agentB`, `agentC` (base URLs), `provider` (`efa` on AWS, `verbs` on premises), "
             "`sourceFlowId` (optional), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts."
         ),
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
@@ -299,6 +299,4 @@ write("aws-efa.postman_environment.json",
       env("MXL replicator · AWS, 3 hosts (efa, edit URLs)", "http://host-a-public-ip:8080", "http://host-b-public-ip:8080", "http://host-c-public-ip:8080", "efa"))
 write("on-prem-verbs.postman_environment.json",
       env("MXL replicator · on premises, 3 hosts (verbs, edit URLs)", "http://host-a.example:8080", "http://host-b.example:8080", "http://host-c.example:8080", "verbs"))
-write("docker-compose-local.postman_environment.json",
-      env("MXL replicator · local test, 3 agents (tcp, no RDMA)", "http://localhost:8081", "http://localhost:8082", "http://localhost:8083", "tcp"))
 print("written")

@@ -1,0 +1,23 @@
+# MXL orchestration simulator. Run it on any machine that can reach the agents' API port.
+#
+#   AGENTS="node-a=http://10.0.1.185:8080,node-b=http://10.0.11.82:8080,node-c=http://10.0.12.40:8080" \
+#   FABRICS_PROVIDER=efa docker compose -f orchestrator/docker-compose.yml up -d
+#
+# Then open http://<this host>:8090
+services:
+  orchestrator:
+    image: ghcr.io/cezarycieslewski/mxl-flow-orchestrator:latest
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      AGENTS: ${AGENTS:?set AGENTS=name=http://host:8080,...}
+      FABRICS_PROVIDER: ${FABRICS_PROVIDER:-efa}
+      AGENT_API_TOKEN: ${AGENT_API_TOKEN:-}
+      UI_USER: ${UI_USER:-}
+      UI_PASSWORD: ${UI_PASSWORD:-}
+    volumes:
+      - orchestrator-data:/data     # replication records survive restarts
+
+volumes:
+  orchestrator-data:

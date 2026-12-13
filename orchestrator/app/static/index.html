@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MXL orchestration simulator</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ccircle cx=%228%22 cy=%228%22 r=%227%22 fill=%22%232fb3a3%22/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #0f1418; --panel: #161d23; --panel2: #1c252d; --line: #2a3540; --text: #e6edf2; --muted: #8b9aa7;
+    --accent: #2fb3a3; --accent-ink: #062521; --warn: #e3a33b; --bad: #e0565b; --good: #3cc98b; --info: #5aa9e6;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  header .sub { color: var(--muted); font-size: 12.5px; }
+  .hosts { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; background: var(--panel2); white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--good); } .dot.bad { background: var(--bad); } .dot.warn { background: var(--warn); }
+  main { padding: 20px 24px 40px; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr); gap: 20px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+  section > h2 { margin: 0; padding: 12px 16px; font-size: 13.5px; font-weight: 650; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
+  section > h2 .step { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 12px; }
+  section > h2 .right { margin-left: auto; font-weight: 400; color: var(--muted); font-size: 12.5px; display: flex; gap: 10px; align-items: center; }
+  .wide { grid-column: 1 / -1; }
+  .body { padding: 12px 16px; }
+  .host { border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
+  .host-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel2); }
+  .host-head b { font-size: 14px; } .host-head .meta { color: var(--muted); font-size: 12px; }
+  .domain { padding: 6px 12px 10px; border-top: 1px solid var(--line); }
+  .domain-head { color: var(--muted); font-size: 12px; padding: 4px 0 6px; }
+  .domain-head b { color: var(--text); font-weight: 600; }
+  .flow { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; cursor: pointer; }
+  .flow:hover { background: #1f2a33; }
+  .flow.selected { background: rgba(47, 179, 163, .14); outline: 1px solid var(--accent); }
+  .flow.disabled { cursor: not-allowed; opacity: .55; }
+  .flow .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .flow .id { font: 11.5px var(--mono); color: var(--muted); }
+  .tags { display: flex; gap: 6px; }
+  .tag { font-size: 11px; padding: 1px 7px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .tag.live { color: var(--good); border-color: rgba(60, 201, 139, .45); }
+  .tag.replica { color: var(--info); border-color: rgba(90, 169, 230, .45); }
+  .empty { color: var(--muted); font-size: 12.5px; padding: 4px 0; }
+  label.field { display: block; margin: 0 0 12px; }
+  label.field span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  select, button { font: inherit; }
+  select { width: 100%; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); }
+  .selected-flow { border: 1px dashed var(--line); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; min-height: 58px; }
+  .selected-flow .k { color: var(--muted); font-size: 12px; }
+  button { cursor: pointer; border-radius: 6px; border: 1px solid var(--line); background: var(--panel2); color: var(--text); padding: 7px 14px; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 650; width: 100%; padding: 10px; }
+  button.danger { color: var(--bad); border-color: rgba(224, 86, 91, .5); }
+  .msg { margin-top: 10px; font-size: 12.5px; min-height: 18px; }
+  .msg.err { color: var(--bad); } .msg.ok { color: var(--good); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td .small { color: var(--muted); font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .state { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+  .state.ACTIVE { color: var(--good); } .state.FAILED, .state.UNKNOWN { color: var(--bad); }
+  .state.NO_DATA, .state.DEGRADED, .state.RECOVERING { color: var(--warn); }
+  .state.CONNECTING, .state.VERIFYING, .state.DISCONNECTING { color: var(--info); }
+  .actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .log { font: 12px/1.6 var(--mono); max-height: 340px; overflow: auto; padding: 8px 16px; }
+  .log .row { display: grid; grid-template-columns: 92px 70px 64px minmax(0, 1fr) 70px 60px; gap: 10px; white-space: nowrap; }
+  .log .row > * { overflow: hidden; text-overflow: ellipsis; }
+  .log .msgrow { white-space: normal; padding: 2px 0; }
+  .log .t { color: var(--muted); } .log .m { color: var(--info); }
+  .log .s2 { color: var(--good); } .log .s4, .log .s5, .log .sx { color: var(--bad); }
+  .log .step { color: var(--muted); }
+  .log .lvl-warning { color: var(--warn); } .log .lvl-error { color: var(--bad); } .log .lvl-info { color: var(--text); }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>MXL orchestration simulator</h1>
+    <div class="sub">Drives MXL Flow Replicator agents through the Agent API · provider <b id="provider">…</b></div>
+  </div>
+  <div class="hosts" id="hosts"></div>
+</header>
+
+<main>
+  <section>
+    <h2><span class="step">1</span> Pick a source flow <span class="right" id="inv-note">loading…</span></h2>
+    <div class="body" id="inventory"></div>
+  </section>
+
+  <section>
+    <h2><span class="step">2</span> Choose the destination and connect</h2>
+    <div class="body">
+      <div class="selected-flow" id="selected"><span class="k">No flow selected: pick an active flow on the left.</span></div>
+      <label class="field"><span>Destination host</span><select id="dst-host"></select></label>
+      <label class="field"><span>Destination domain</span><select id="dst-domain"></select></label>
+      <button class="primary" id="connect" disabled>Connect</button>
+      <div class="msg" id="connect-msg"></div>
+    </div>
+  </section>
+
+  <section class="wide">
+    <h2><span class="step">3</span> Replications <span class="right" id="rep-note"></span></h2>
+    <table>
+      <thead><tr><th>Flow</th><th>Source</th><th>Destination</th><th>State</th><th>Units</th><th>Rate</th><th>Latency</th><th></th></tr></thead>
+      <tbody id="reps"></tbody>
+    </table>
+  </section>
+
+  <section class="wide">
+    <h2>Agent API calls
+      <span class="right">
+        <label><input type="checkbox" id="show-poll"> show polling</label>
+        <button id="clear-log">Clear</button>
+      </span>
+    </h2>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = String(text); return e; };
+const short = (id) => (id || "").slice(0, 8);
+
+let inventory = null;      // last /api/inventory
+let reps = [];             // last /api/replications
+let selected = null;       // {host, domainId, flowId}
+let logSeq = 0;
+
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const data = r.status === 204 ? null : await r.json().catch(() => null);
+  if (!r.ok) throw new Error((data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : `HTTP ${r.status}`);
+  return data;
+}
+
+function findHost(name) { return inventory && inventory.hosts.find((h) => h.name === name); }
+function findFlow(sel) {
+  const h = sel && findHost(sel.host); const d = h && h.domains.find((x) => x.id === sel.domainId);
+  return d ? { host: h, domain: d, flow: d.flows.find((f) => f.id === sel.flowId) } : null;
+}
+const domainName = (d) => d.label || short(d.id);
+
+// ---------------------------------------------------------------- inventory
+function renderHosts() {
+  const box = $("hosts"); box.replaceChildren();
+  for (const h of inventory.hosts) {
+    const c = el("span", "chip"); const dot = el("span", "dot " + (!h.reachable ? "bad" : h.providerReady ? "ok" : "warn"));
+    c.title = !h.reachable ? `${h.url}: ${h.error}` : h.providerReady ? `${h.url} · node ${h.nodeId}` : `${h.url}: no ${inventory.provider} interface with Remote Write`;
+    c.append(dot, el("span", null, h.name)); box.append(c);
+  }
+}
+
+function renderInventory() {
+  const box = $("inventory"); box.replaceChildren();
+  let flows = 0;
+  for (const h of inventory.hosts) {
+    const card = el("div", "host"); const head = el("div", "host-head");
+    head.append(el("span", "dot " + (h.reachable ? "ok" : "bad")), el("b", null, h.name),
+      el("span", "meta", h.reachable ? `${h.url} · node ${h.nodeId} · agent ${h.agentVersion}` : `${h.url} · ${h.error}`));
+    card.append(head);
+    if (h.reachable && !h.domains.length) card.append(el("div", "domain empty", "No MXL domains."));
+    for (const d of h.domains) {
+      const dom = el("div", "domain"); const dh = el("div", "domain-head");
+      dh.append(el("b", null, domainName(d)), document.createTextNode(`  ${d.path || ""} · ${short(d.id)}`));
+      dom.append(dh);
+      if (!d.flows.length) dom.append(el("div", "empty", "No flows in this domain."));
+      for (const f of d.flows) {
+        flows++;
+        const can = f.active && f.replicable;
+        const isSel = selected && selected.host === h.name && selected.domainId === d.id && selected.flowId === f.id;
+        const row = el("div", "flow" + (can ? "" : " disabled") + (isSel ? " selected" : ""));
+        const radio = el("input"); radio.type = "radio"; radio.name = "flow"; radio.checked = !!isSel; radio.disabled = !can;
+        const name = el("div"); name.append(el("div", "name", f.label || "(no label)"), el("div", "id", `${f.id} · ${f.mediaType || f.format || ""}`));
+        const tags = el("div", "tags");
+        if (f.active) tags.append(el("span", "tag live", "live")); else tags.append(el("span", "tag", "no writer"));
+        if (!f.replicable) tags.append(el("span", "tag", "not replicable"));
+        if (f.replicaOf) tags.append(el("span", "tag replica", "replica"));
+        if (f.replications) tags.append(el("span", "tag", `→ ${f.replications}`));
+        row.append(radio, name, tags);
+        row.title = can ? "Select as the source flow" : (f.active ? "This format cannot be replicated" : "No media function is writing this flow");
+        if (can) row.onclick = () => { selected = { host: h.name, domainId: d.id, flowId: f.id }; renderInventory(); renderConnect(); };
+        dom.append(row);
+      }
+      card.append(dom);
+    }
+    box.append(card);
+  }
+  $("inv-note").textContent = `${inventory.hosts.length} hosts · ${flows} flows`;
+}
+
+// ---------------------------------------------------------------- connect panel
+function renderConnect() {
+  const sel = findFlow(selected); const box = $("selected"); box.replaceChildren();
+  if (!sel || !sel.flow) {
+    selected = null;
+    box.append(el("span", "k", "No flow selected: pick an active flow on the left."));
+  } else {
+    box.append(el("div", "k", "Source flow"), el("div", null, sel.flow.label || sel.flow.id),
+      el("div", "k", `${sel.host.name} / ${domainName(sel.domain)} · ${sel.flow.mediaType || ""} · ${sel.flow.id}`));
+  }
+  const hostSel = $("dst-host"); const prevHost = hostSel.value;
+  hostSel.replaceChildren();
+  for (const h of inventory.hosts) {
+    const o = el("option", null, h.name + (h.reachable ? "" : " (unreachable)")); o.value = h.name; o.disabled = !h.reachable;
+    hostSel.append(o);
+  }
+  const fallback = inventory.hosts.find((h) => h.reachable && (!selected || h.name !== selected.host));
+  hostSel.value = findHost(prevHost) && findHost(prevHost).reachable ? prevHost : (fallback ? fallback.name : "");
+  renderDomains();
+}
+
+function renderDomains() {
+  const domSel = $("dst-domain"); const prev = domSel.value; domSel.replaceChildren();
+  const h = findHost($("dst-host").value);
+  let firstOk = null;
+  for (const d of (h ? h.domains : [])) {
+    let why = "";
+    if (selected && h.name === selected.host && d.id === selected.domainId) why = "source domain";
+    else if (selected && d.flows.some((f) => f.id === selected.flowId)) why = "already has this flow";
+    const o = el("option", null, `${domainName(d)}  (${d.path || short(d.id)})` + (why ? ` · ${why}` : "")); o.value = d.id; o.disabled = !!why;
+    if (!why && !firstOk) firstOk = d.id;
+    domSel.append(o);
+  }
+  if (h && !firstOk) {
+    const o = el("option", null, selected ? "No free domain on this host for this flow" : "Pick a source flow first"); o.value = ""; o.disabled = true;
+    domSel.prepend(o);
+  }
+  const prevOk = [...domSel.options].some((o) => o.value === prev && !o.disabled);
+  domSel.value = prevOk ? prev : (firstOk || "");
+  if (!domSel.value && domSel.options.length) domSel.selectedIndex = 0;
+  $("connect").disabled = !(selected && h && domSel.value);
+}
+
+$("dst-host").onchange = renderDomains;
+$("dst-domain").onchange = () => { $("connect").disabled = !(selected && $("dst-domain").value); };
+
+$("connect").onclick = async () => {
+  const msg = $("connect-msg"); msg.className = "msg"; msg.textContent = "Connecting…";
+  $("connect").disabled = true;
+  try {
+    const r = await api("POST", "/api/replications", { sourceHost: selected.host, sourceDomainId: selected.domainId, flowId: selected.flowId, destHost: $("dst-host").value, destDomainId: $("dst-domain").value });
+    msg.className = "msg ok"; msg.textContent = `Replication started: ${r.flowLabel || r.flowId} → ${r.destination.host}`;
+    await refreshReps(); await refreshInventory();
+  } catch (e) { msg.className = "msg err"; msg.textContent = e.message; }
+  finally { renderDomains(); }
+};
+
+// ---------------------------------------------------------------- replications
+function renderReps() {
+  const tb = $("reps"); tb.replaceChildren();
+  if (!reps.length) { const tr = el("tr"); const td = el("td", "small", "No replications. Pick a flow, a destination host and domain, then Connect."); td.colSpan = 8; tr.append(td); tb.append(tr); }
+  for (const r of reps) {
+    const tr = el("tr");
+    const flow = el("td"); flow.append(el("div", null, r.flowLabel || r.flowId), el("div", "small", `${r.mediaType || ""} · ${short(r.flowId)} · ${r.provider}`));
+    const src = el("td"); src.append(el("div", null, r.source.host), el("div", "small", r.source.domainLabel || short(r.source.domainId)));
+    const dst = el("td"); dst.append(el("div", null, r.destination.host), el("div", "small", r.destination.domainLabel || short(r.destination.domainId)));
+    const st = el("td"); const badge = el("span", "state " + r.state); badge.append(el("span", "dot " + ({ ACTIVE: "ok", FAILED: "bad", UNKNOWN: "bad" }[r.state] || "warn")), el("span", null, r.state.replace("_", " ")));
+    st.append(badge, el("div", "small", r.detail || ""));
+    const s = r.stats || {};
+    const units = el("td", "num", s.units != null ? Number(s.units).toLocaleString() : "–");
+    const rate = el("td", "num", s.rate != null ? `${s.rate}/s` : "–");
+    const lat = el("td", "num", s.latency != null ? String(s.latency) : "–");
+    const act = el("td"); const box = el("div", "actions");
+    if (["FAILED", "NO_DATA", "DEGRADED"].includes(r.state)) { const b = el("button", null, "Retry"); b.onclick = () => action("POST", `/api/replications/${r.id}/retry`, b); box.append(b); }
+    const dis = el("button", "danger", r.state === "DISCONNECTING" ? "Disconnecting…" : "Disconnect"); dis.disabled = r.state === "DISCONNECTING";
+    dis.onclick = () => action("DELETE", `/api/replications/${r.id}`, dis); box.append(dis); act.append(box);
+    tr.append(flow, src, dst, st, units, rate, lat, act); tb.append(tr);
+  }
+  const active = reps.filter((r) => r.state === "ACTIVE").length;
+  $("rep-note").textContent = reps.length ? `${active} of ${reps.length} active · latency in grains or samples` : "";
+}
+
+async function action(method, path, button) {
+  button.disabled = true;
+  try { await api(method, path); } catch (e) { alert(e.message); }
+  await refreshReps(); setTimeout(refreshInventory, 1500);
+}
+
+// ---------------------------------------------------------------- activity log
+function addLog(entries) {
+  const box = $("log"); const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  for (const e of entries) {
+    logSeq = Math.max(logSeq, e.seq);
+    const t = new Date(e.ts).toLocaleTimeString([], { hour12: false }) + "." + String(new Date(e.ts).getMilliseconds()).padStart(3, "0");
+    if (e.kind === "message") {
+      const row = el("div", "msgrow lvl-" + e.level); row.append(el("span", "t", t + "  "), el("span", null, e.message)); box.append(row); continue;
+    }
+    const row = el("div", "row");
+    const code = e.status == null ? "sx" : "s" + String(e.status)[0];
+    row.append(el("span", "t", t), el("span", null, e.host), el("span", "m", e.method), el("span", null, e.path),
+      el("span", code, e.status == null ? (e.error || "error") : String(e.status) + (e.error ? " " : "")), el("span", "t", `${e.ms} ms`));
+    row.title = (e.step ? e.step + " · " : "") + (e.error || "");
+    if (e.step) { const s = el("div", "step", `    ↳ ${e.step}${e.error ? " · " + e.error : ""}`); box.append(row, s); } else box.append(row);
+  }
+  while (box.childElementCount > 1500) box.firstChild.remove();
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+$("clear-log").onclick = () => $("log").replaceChildren();
+$("show-poll").onchange = () => { $("log").replaceChildren(); logSeq = 0; refreshLog(); };
+
+// ---------------------------------------------------------------- polling
+async function refreshInventory() {
+  try { inventory = await api("GET", "/api/inventory"); $("provider").textContent = inventory.provider; renderHosts(); renderInventory(); renderConnect(); }
+  catch (e) { $("inv-note").textContent = "inventory failed: " + e.message; }
+}
+async function refreshReps() { try { reps = (await api("GET", "/api/replications")).replications; renderReps(); } catch (e) { /* keep last */ } }
+async function refreshLog() { try { addLog((await api("GET", `/api/activity?since=${logSeq}&polling=${$("show-poll").checked}`)).entries); } catch (e) { /* keep last */ } }
+
+refreshInventory(); refreshReps(); refreshLog();
+setInterval(refreshInventory, 5000);
+setInterval(refreshReps, 1500);
+setInterval(refreshLog, 1500);
+</script>
+</body>
+</html>
