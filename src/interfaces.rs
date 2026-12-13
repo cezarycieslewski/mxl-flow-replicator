@@ -32,6 +32,8 @@ pub struct InterfaceView {
     pub provider: String,
     pub node: Option<String>,
     pub service: Option<String>,
+    /// True for RDMA providers (efa, verbs), the only ones `auto` selects.
+    pub rdma: bool,
     pub remote_write: bool,
     pub send_recv: bool,
     pub blocking_operations: bool,
@@ -56,6 +58,11 @@ fn priority(p: &ProviderType) -> u8 {
         ProviderType::Shm => 1,
         ProviderType::Any => 0,
     }
+}
+
+/// RDMA providers: the only ones `auto` picks. `tcp` and `shm` must be named explicitly.
+fn is_rdma(p: &ProviderType) -> bool {
+    matches!(p, ProviderType::Efa | ProviderType::Verbs)
 }
 
 fn normalise_provider(p: Option<&str>) -> ApiResult<&'static str> {
@@ -106,6 +113,7 @@ pub fn list(
                 .ok()
                 .flatten()
                 .map(str::to_string),
+            rdma: is_rdma(&i.provider),
             remote_write: i.caps.supports_remote_write(),
             send_recv: i.caps.supports_send_recv(),
             blocking_operations: i.caps.supports_blocking_operations(),
@@ -114,8 +122,9 @@ pub fn list(
         .collect())
 }
 
-/// Picks the best interface for a request: the requested provider, or the highest of
-/// efa > verbs > tcp > shm, on the requested (or default) node.
+/// Picks the best interface for a request: the requested provider, or for `auto` the best
+/// RDMA interface (efa > verbs) on the requested (or default) node. `auto` never falls back
+/// to `tcp` or `shm`: those carry no RDMA and must be requested by name.
 pub fn select(
     fabrics: &FabricsInstance,
     req: &InterfaceRequest,
@@ -156,6 +165,7 @@ pub fn select(
     let mut chosen = interfaces
         .iter()
         .filter(|i| i.caps.supports_remote_write())
+        .filter(|i| wanted != "any" || is_rdma(&i.provider))
         .filter(|i| {
             allowlist.is_empty()
                 || i.endpoint_address
@@ -168,10 +178,17 @@ pub fn select(
         .ok_or_else(|| {
             ApiError::unprocessable(
                 "interface-not-found",
-                format!(
-                    "no interface with Remote Write for provider '{wanted}'{}",
-                    node.map(|n| format!(" on node {n}")).unwrap_or_default()
-                ),
+                if wanted == "any" {
+                    format!(
+                        "no RDMA interface (efa or verbs) with Remote Write{}; name provider 'tcp' explicitly to replicate without RDMA (testing only)",
+                        node.map(|n| format!(" on node {n}")).unwrap_or_default()
+                    )
+                } else {
+                    format!(
+                        "no interface with Remote Write for provider '{wanted}'{}",
+                        node.map(|n| format!(" on node {n}")).unwrap_or_default()
+                    )
+                },
             )
         })?;
     let bound_node = node.map(str::to_string).or_else(|| {

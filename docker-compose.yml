@@ -1,5 +1,6 @@
-# Two agents on one machine, each with its own MXL domain, connected over the libfabric
-# `tcp` provider on a private bridge network. Agent A has test sources enabled, so the whole
+# TEST SET-UP ONLY. Two agents on one machine, each with its own MXL domain, connected over the libfabric
+# `tcp` provider (no RDMA) on a private bridge network. Production hosts use efa (AWS) or verbs
+# (on premises): see deploy/docker-compose.host.yml. Agent A has test sources enabled, so the whole
 # controller workflow can be exercised with the Postman collection.
 #
 #   docker compose up --build

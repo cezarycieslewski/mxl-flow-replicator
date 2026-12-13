@@ -86,9 +86,13 @@ discovery = folder(
         req("A · List fabric interfaces", "GET", "agentA", "/agent/v1/interfaces", tests=status(200) + [
             "const j = pm.response.json();",
             "pm.test('has interfaces', () => pm.expect(j.interfaces.length).to.be.above(0));",
-            "console.log(j.interfaces.map(i => `${i.provider} ${i.node}`).join('\\n'));"],
-            desc="`mxlFabricsGetInterfaces`: provider, node address and capabilities. Filter with `?provider=verbs&node=10.0.0.1`."),
-        req("B · List fabric interfaces (tcp)", "GET", "agentB", "/agent/v1/interfaces", query=[("provider", "{{provider}}")], tests=status(200)),
+            "const p = pm.variables.get('provider');",
+            "if (p === 'efa' || p === 'verbs') pm.test('A has an RDMA interface for ' + p, () => pm.expect(j.interfaces.some(i => i.rdma && i.provider === p)).to.eql(true));",
+            "console.log(j.interfaces.map(i => `${i.provider} ${i.node} rdma=${i.rdma}`).join('\\n'));"],
+            desc="`mxlFabricsGetInterfaces`: provider, node address, `rdma` and capabilities. Production hosts need an RDMA interface: `efa` on AWS, `verbs` on premises. Filter with `?provider=verbs&node=10.0.0.1`."),
+        req("B · List fabric interfaces ({{provider}})", "GET", "agentB", "/agent/v1/interfaces", query=[("provider", "{{provider}}")], tests=status(200) + [
+            "const j = pm.response.json();",
+            "pm.test('B has an interface for {{provider}}', () => pm.expect(j.interfaces.length).to.be.above(0));"]),
         req("A · List domains", "GET", "agentA", "/agent/v1/domains", tests=status(200) + [
             "const d = pm.response.json().domains;",
             "pm.test('one or more domains', () => pm.expect(d.length).to.be.above(0));",
@@ -240,11 +244,16 @@ extras = folder(
             tests=status(201) + ["pm.collectionVariables.set('testSourceId', pm.response.json().id);",
                                  "pm.collectionVariables.set('flowId', pm.response.json().flowId);"]),
         req("A · List test sources", "GET", "agentA", "/agent/v1/test-sources", tests=status(200)),
-        req("B · Create target on a fixed NIC and port (verbs)", "POST", "agentB", "/agent/v1/targets",
+        req("B · Create target on a fixed RDMA port (verbs, on premises)", "POST", "agentB", "/agent/v1/targets",
             body='{\n  "domainId": "{{domainB}}",\n  "flowDef": {{flowDef}},\n  "interface": { "provider": "verbs", "node": "10.130.40.21", "service": "23550" }\n}',
-            desc="For RDMA hosts: bind the target to the fabric NIC address and a chosen port."),
-        req("A · Create initiator on a fixed NIC (verbs)", "POST", "agentA", "/agent/v1/initiators",
+            desc="On-premises hosts with several RoCE/InfiniBand ports: bind the target to one RDMA NIC's IP and a chosen port."),
+        req("A · Create initiator on a fixed RDMA port (verbs, on premises)", "POST", "agentA", "/agent/v1/initiators",
             body={"domainId": "{{domainA}}", "flowId": "{{flowId}}", "interface": {"provider": "verbs", "node": "10.130.40.12"}}),
+        req("B · Create target over EFA (AWS)", "POST", "agentB", "/agent/v1/targets",
+            body='{\n  "domainId": "{{domainB}}",\n  "flowDef": {{flowDef}},\n  "interface": { "provider": "efa" }\n}',
+            desc="AWS: name only the provider. No node and no service: each instance has one EFA and the agent picks it."),
+        req("A · Create initiator over EFA (AWS)", "POST", "agentA", "/agent/v1/initiators",
+            body={"domainId": "{{domainA}}", "flowId": "{{flowId}}", "interface": {"provider": "efa"}}),
         req("A · Event stream (SSE)", "GET", "agentA", "/agent/v1/events",
             desc="Long-lived stream. Each event: `{kind, objectId, state, detail, nodeId, timestamp}`. It never ends: open it manually, not in the Collection Runner."),
         req("A · Force-delete initiator with targets", "DELETE", "agentA", "/agent/v1/initiators/{{initiatorId}}", query=[("force", "true")]),
@@ -259,7 +268,7 @@ collection = {
             "Plays the **controller** against two MXL Flow Replicator agents: A (source host) and B (destination host).\n\n"
             "Run folders 0 → 5 in order with the Collection Runner for a full replication cycle: discovery, a test source on A, "
             "target on B, initiator on A, attach, delivery check on B, teardown.\n\n"
-            "Variables (collection level): `agentA`, `agentB` (base URLs), `provider` (`tcp` for the docker-compose demo, `verbs` or `efa` on RDMA hosts), "
+            "Variables (collection level): `agentA`, `agentB` (base URLs), `provider` (`efa` on AWS, `verbs` on premises, `tcp` only for the docker-compose test set-up), "
             "`apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts."
         ),
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
@@ -268,7 +277,7 @@ collection = {
     "variable": [
         {"key": "agentA", "value": "http://localhost:8081"},
         {"key": "agentB", "value": "http://localhost:8082"},
-        {"key": "provider", "value": "tcp"},
+        {"key": "provider", "value": "verbs"},
         {"key": "apiToken", "value": ""},
         {"key": "domainA", "value": ""},
         {"key": "domainB", "value": ""},
@@ -299,7 +308,9 @@ def env(name, a, b, provider):
 
 (HERE / "mxl-flow-replicator.postman_collection.json").write_text(json.dumps(collection, indent=2) + "\n")
 (HERE / "docker-compose-local.postman_environment.json").write_text(
-    json.dumps(env("MXL replicator · docker compose (local)", "http://localhost:8081", "http://localhost:8082", "tcp"), indent=2) + "\n")
-(HERE / "rdma-hosts.postman_environment.json").write_text(
-    json.dumps(env("MXL replicator · RDMA hosts (edit me)", "http://host-a.example:8080", "http://host-b.example:8080", "verbs"), indent=2) + "\n")
+    json.dumps(env("MXL replicator · local test (tcp, no RDMA)", "http://localhost:8081", "http://localhost:8082", "tcp"), indent=2) + "\n")
+(HERE / "aws-efa.postman_environment.json").write_text(
+    json.dumps(env("MXL replicator · AWS hosts (efa, edit URLs)", "http://host-a-public-ip:8080", "http://host-b-public-ip:8080", "efa"), indent=2) + "\n")
+(HERE / "on-prem-verbs.postman_environment.json").write_text(
+    json.dumps(env("MXL replicator · on-premises hosts (verbs, edit URLs)", "http://host-a.example:8080", "http://host-b.example:8080", "verbs"), indent=2) + "\n")
 print("written")

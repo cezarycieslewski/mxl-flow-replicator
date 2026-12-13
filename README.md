@@ -1,6 +1,6 @@
 # MXL Flow Replicator
 
-Node agent that copies [MXL](https://github.com/dmf-mxl/mxl) flows from a domain on one server into a domain on another server, over **MXL Fabrics** (libfabric: `verbs`/RoCE, `efa`, `tcp`, `shm`). It implements the **Agent API** of the *MXL Flow Replication Control API* specification: one agent per host owns every MXL and Fabrics object, and a controller drives agents over REST.
+Node agent that copies [MXL](https://github.com/dmf-mxl/mxl) flows from a domain on one server into a domain on another server, over **MXL Fabrics**, which runs on libfabric and uses RDMA writes: the `efa` provider on AWS and `verbs` (RoCE or InfiniBand) on premises. The libfabric `tcp` provider also works, without RDMA, for testing. It implements the **Agent API** of the *MXL Flow Replication Control API* specification: one agent per host owns every MXL and Fabrics object, and a controller drives agents over REST.
 
 A Postman collection in [`postman/`](postman/) plays the controller, so you can run a full replication without writing one.
 
@@ -30,9 +30,22 @@ A Postman collection in [`postman/`](postman/) plays the controller, so you can 
 | Server-Sent Events, Prometheus metrics, health | Implemented |
 | Optional bearer-token auth on `/agent/v1` | Implemented |
 
-Verified on Ubuntu 24.04 with MXL `816486b` (1.2.0-dev) and libfabric 2.5.1 over the `tcp` provider, two and three agents on one machine: 1080p50 video at 50 grains/s with the replica at most one grain behind, 2-channel 48 kHz audio at 48,000 samples/s, data at 50 grains/s, fan-out to two destinations, a destination vanishing while the others keep receiving, and the error cases in the Postman collection. Not yet run on RDMA (`verbs`, `efa`) hardware.
+Verified on Ubuntu 24.04 with MXL `816486b` (1.2.0-dev) and libfabric 2.5.1 over the `tcp` provider, two and three agents on one machine: 1080p50 video at 50 grains/s with the replica at most one grain behind, 2-channel 48 kHz audio at 48,000 samples/s, data at 50 grains/s, fan-out to two destinations, a destination vanishing while the others keep receiving, and the error cases in the Postman collection. Also run on AWS between two `g6.8xlarge` instances over the `efa` provider. Not yet run over `verbs` (RoCE/InfiniBand).
 
-## Quick start (docker compose, one machine)
+## Choosing the fabric provider
+
+The agent always uses libfabric; the *provider* is the libfabric back end for the network hardware.
+
+| Where | `FABRICS_PROVIDER` | `FABRICS_NODE` |
+| --- | --- | --- |
+| AWS (EFA-enabled instances) | `efa` | Leave unset |
+| Other clouds with RDMA | The libfabric provider of that cloud's RDMA NIC (often `verbs`); check with `fi_info -l` on the instance | As that provider needs |
+| On premises (COTS servers with RoCE or InfiniBand NICs, e.g. NVIDIA ConnectX) | `verbs` | IP of the RDMA NIC's netdev, when the host has more than one RDMA port |
+| Test set-ups without RDMA (laptop, CI, docker compose) | `tcp` | IP of the NIC to use |
+
+`auto` (the default) picks the best RDMA interface, `efa` before `verbs`, and never falls back to `tcp` or `shm`: on a host without RDMA it answers `422 interface-not-found` until `tcp` is named explicitly. Both ends of one replication must use the same provider.
+
+## Quick start (docker compose, one machine, tcp test set-up)
 
 ```bash
 docker compose up --build        # agent A on :8081 (with test sources), agent B on :8082
@@ -41,7 +54,7 @@ docker compose up --build        # agent A on :8081 (with test sources), agent B
 Then import into Postman:
 
 - `postman/mxl-flow-replicator.postman_collection.json`
-- `postman/docker-compose-local.postman_environment.json`
+- `postman/docker-compose-local.postman_environment.json` (tcp test set-up; `aws-efa` and `on-prem-verbs` environments are for real hosts)
 
 Run folders **0 → 5** with the Collection Runner. They discover both agents, start a test video flow on A, create the target on B, create the initiator on A, attach, check that grains arrive on B and tear everything down. Without Postman:
 
@@ -124,7 +137,7 @@ Outside `/agent/v1`, without auth: `GET /healthz`, `GET /metrics` (Prometheus, p
 }
 ```
 
-`interface` and its fields are optional: the provider defaults to `FABRICS_PROVIDER` (`auto` picks efa > verbs > tcp > shm), the node to `FABRICS_NODE`, the service to the next free port in `FABRICS_TARGET_PORTS`.
+`interface` and its fields are optional: the provider defaults to `FABRICS_PROVIDER` (`auto` picks the best RDMA interface, efa > verbs, never tcp or shm), the node to `FABRICS_NODE`, the service to the next free port in `FABRICS_TARGET_PORTS`. `GET /interfaces` marks each interface with `rdma: true|false`.
 
 `POST /initiators`: `{"domainId", "flowId", "interface"?}`. `POST /initiators/{id}/targets`: `{"targetInfo": "<string from the target>", "targetRef"?: "...", "label"?: "..."}`.
 
@@ -144,8 +157,8 @@ Every flag is also an environment variable.
 | `AGENT_NODE_ID` | host name | Node identity reported to the controller |
 | `MXL_DOMAINS` | `/dev/shm/mxl` | Comma-separated `path` or `label=path`. A directory without `domain_def.json` gets one with a new id |
 | `MXL_LIB` / `MXL_FABRICS_LIB` | `libmxl.so` / `libmxl-fabrics.so` | MXL libraries, loaded at runtime |
-| `FABRICS_PROVIDER` | `auto` | Default provider: `auto`, `tcp`, `verbs`, `efa`, `shm` |
-| `FABRICS_NODE` | — | Default local fabric address (the RDMA NIC's IP) |
+| `FABRICS_PROVIDER` | `auto` | Default provider: `efa` (AWS), `verbs` (on premises), `auto` (best RDMA interface), or `tcp`/`shm` for testing only |
+| `FABRICS_NODE` | — | Default local fabric address: the RDMA NIC's IP for `verbs` and `tcp`; leave unset for `efa` |
 | `FABRICS_TARGET_PORTS` | `23500-23599` | Ports handed to targets |
 | `FABRICS_INTERFACE_ALLOWLIST` | — | Comma-separated fabric addresses the agent may bind |
 | `AGENT_CONNECT_TIMEOUT_MS` | `15000` | Attachment marked `FAILED` after this |
@@ -155,7 +168,7 @@ Every flag is also an environment variable.
 
 ## Running on RDMA hosts
 
-Run one agent per server with [`deploy/docker-compose.host.yml`](deploy/docker-compose.host.yml): host networking, `/dev/infiniband`, `IPC_LOCK`, unlimited memlock, and the host's `/dev/shm/mxl` (tmpfs) shared with the media functions. Set `FABRICS_NODE` to the fabric NIC address and `FABRICS_PROVIDER=verbs` (RoCEv2 on ConnectX or E810) or `efa` (AWS). Hosts need a disciplined `CLOCK_TAI` (PTP), because grain indices are TAI-based. For RoCE, apply the DSCP/PFC settings from the MXL Fabrics getting-started guide.
+Run one agent per server with [`deploy/docker-compose.host.yml`](deploy/docker-compose.host.yml): host networking, `/dev/infiniband`, `IPC_LOCK`, unlimited memlock, and the host's `/dev/shm/mxl` (tmpfs) shared with the media functions. On premises set `FABRICS_PROVIDER=verbs` (RoCEv2 or InfiniBand, e.g. NVIDIA ConnectX) and, on hosts with several RDMA ports, `FABRICS_NODE` to the RDMA NIC's IP. On AWS set `FABRICS_PROVIDER=efa` and leave `FABRICS_NODE` unset; the EFA security group needs inbound and outbound rules that reference the group itself. Hosts need a disciplined `CLOCK_TAI` (PTP), because grain indices are TAI-based. For RoCE, apply the DSCP/PFC settings from the MXL Fabrics getting-started guide.
 
 ## Building without Docker
 

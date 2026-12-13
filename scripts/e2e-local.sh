@@ -9,6 +9,7 @@ set -euo pipefail
 A="${AGENT_A:-http://localhost:8081}/agent/v1"
 B="${AGENT_B:-http://localhost:8082}/agent/v1"
 KIND="${KIND:-video}"
+# tcp for the local test set-up; set PROVIDER=efa or PROVIDER=verbs on real hosts.
 PROVIDER="${PROVIDER:-tcp}"
 WAIT="${WAIT:-3}"
 AUTH=()

@@ -35,7 +35,9 @@ pub struct Config {
     #[arg(long, env = "MXL_FABRICS_LIB", default_value = "libmxl-fabrics.so")]
     pub mxl_fabrics_lib: String,
 
-    /// Provider used when a request does not name one: auto, tcp, verbs, efa or shm.
+    /// Provider used when a request does not name one: auto (best RDMA interface, efa > verbs,
+    /// never tcp/shm), efa (AWS), verbs (on-premises RDMA NICs, RoCE or InfiniBand), or
+    /// tcp/shm for testing only.
     #[arg(long, env = "FABRICS_PROVIDER", default_value = "auto")]
     pub default_provider: String,
 

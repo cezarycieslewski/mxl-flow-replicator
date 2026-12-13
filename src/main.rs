@@ -26,7 +26,10 @@ use crate::{config::Config, domains::DomainRegistry, state::AppState};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let cfg = Config::parse();
+    let mut cfg = Config::parse();
+    // Empty values from compose files (`FABRICS_NODE=`) mean "not set": EFA needs no node.
+    cfg.fabric_node = cfg.fabric_node.filter(|n| !n.trim().is_empty());
+    cfg.interface_allowlist.retain(|a| !a.trim().is_empty());
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,tower_http=info"));
     if cfg.log_format == "json" {
@@ -71,7 +74,14 @@ async fn main() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http())
         .layer(CorsLayer::permissive());
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await?;
-    tracing::info!(listen = %cfg.listen, %node_id, "Agent API listening on /agent/v1");
+    match cfg.default_provider.trim().to_ascii_lowercase().as_str() {
+        "tcp" | "shm" => tracing::warn!(
+            provider = %cfg.default_provider,
+            "FABRICS_PROVIDER is not an RDMA provider: use it for testing only (efa in AWS, verbs on premises)"
+        ),
+        _ => {}
+    }
+    tracing::info!(listen = %cfg.listen, %node_id, provider = %cfg.default_provider, "Agent API listening on /agent/v1");
 
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())

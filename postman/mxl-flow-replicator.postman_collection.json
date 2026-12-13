@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "f1266904-5173-5bfb-b94e-77b9ca821af4",
     "name": "MXL Flow Replicator \u2014 Agent API",
-    "description": "Plays the **controller** against two MXL Flow Replicator agents: A (source host) and B (destination host).\n\nRun folders 0 \u2192 5 in order with the Collection Runner for a full replication cycle: discovery, a test source on A, target on B, initiator on A, attach, delivery check on B, teardown.\n\nVariables (collection level): `agentA`, `agentB` (base URLs), `provider` (`tcp` for the docker-compose demo, `verbs` or `efa` on RDMA hosts), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts.",
+    "description": "Plays the **controller** against two MXL Flow Replicator agents: A (source host) and B (destination host).\n\nRun folders 0 \u2192 5 in order with the Collection Runner for a full replication cycle: discovery, a test source on A, target on B, initiator on A, attach, delivery check on B, teardown.\n\nVariables (collection level): `agentA`, `agentB` (base URLs), `provider` (`efa` on AWS, `verbs` on premises, `tcp` only for the docker-compose test set-up), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -26,7 +26,7 @@
     },
     {
       "key": "provider",
-      "value": "tcp"
+      "value": "verbs"
     },
     {
       "key": "apiToken",
@@ -212,7 +212,7 @@
                 "interfaces"
               ]
             },
-            "description": "`mxlFabricsGetInterfaces`: provider, node address and capabilities. Filter with `?provider=verbs&node=10.0.0.1`."
+            "description": "`mxlFabricsGetInterfaces`: provider, node address, `rdma` and capabilities. Production hosts need an RDMA interface: `efa` on AWS, `verbs` on premises. Filter with `?provider=verbs&node=10.0.0.1`."
           },
           "event": [
             {
@@ -223,14 +223,16 @@
                   "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
                   "const j = pm.response.json();",
                   "pm.test('has interfaces', () => pm.expect(j.interfaces.length).to.be.above(0));",
-                  "console.log(j.interfaces.map(i => `${i.provider} ${i.node}`).join('\\n'));"
+                  "const p = pm.variables.get('provider');",
+                  "if (p === 'efa' || p === 'verbs') pm.test('A has an RDMA interface for ' + p, () => pm.expect(j.interfaces.some(i => i.rdma && i.provider === p)).to.eql(true));",
+                  "console.log(j.interfaces.map(i => `${i.provider} ${i.node} rdma=${i.rdma}`).join('\\n'));"
                 ]
               }
             }
           ]
         },
         {
-          "name": "B \u00b7 List fabric interfaces (tcp)",
+          "name": "B \u00b7 List fabric interfaces ({{provider}})",
           "request": {
             "method": "GET",
             "header": [],
@@ -259,7 +261,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));"
+                  "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
+                  "const j = pm.response.json();",
+                  "pm.test('B has an interface for {{provider}}', () => pm.expect(j.interfaces.length).to.be.above(0));"
                 ]
               }
             }
@@ -1493,7 +1497,7 @@
           ]
         },
         {
-          "name": "B \u00b7 Create target on a fixed NIC and port (verbs)",
+          "name": "B \u00b7 Create target on a fixed RDMA port (verbs, on premises)",
           "request": {
             "method": "POST",
             "header": [
@@ -1513,7 +1517,7 @@
                 "targets"
               ]
             },
-            "description": "For RDMA hosts: bind the target to the fabric NIC address and a chosen port.",
+            "description": "On-premises hosts with several RoCE/InfiniBand ports: bind the target to one RDMA NIC's IP and a chosen port.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"domainId\": \"{{domainB}}\",\n  \"flowDef\": {{flowDef}},\n  \"interface\": { \"provider\": \"verbs\", \"node\": \"10.130.40.21\", \"service\": \"23550\" }\n}",
@@ -1527,7 +1531,7 @@
           "event": []
         },
         {
-          "name": "A \u00b7 Create initiator on a fixed NIC (verbs)",
+          "name": "A \u00b7 Create initiator on a fixed RDMA port (verbs, on premises)",
           "request": {
             "method": "POST",
             "header": [
@@ -1551,6 +1555,74 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"flowId\": \"{{flowId}}\",\n  \"interface\": {\n    \"provider\": \"verbs\",\n    \"node\": \"10.130.40.12\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": []
+        },
+        {
+          "name": "B \u00b7 Create target over EFA (AWS)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentB}}/agent/v1/targets",
+              "host": [
+                "{{agentB}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "targets"
+              ]
+            },
+            "description": "AWS: name only the provider. No node and no service: each instance has one EFA and the agent picks it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainB}}\",\n  \"flowDef\": {{flowDef}},\n  \"interface\": { \"provider\": \"efa\" }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": []
+        },
+        {
+          "name": "A \u00b7 Create initiator over EFA (AWS)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{agentA}}/agent/v1/initiators",
+              "host": [
+                "{{agentA}}"
+              ],
+              "path": [
+                "agent",
+                "v1",
+                "initiators"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainId\": \"{{domainA}}\",\n  \"flowId\": \"{{flowId}}\",\n  \"interface\": {\n    \"provider\": \"efa\"\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
