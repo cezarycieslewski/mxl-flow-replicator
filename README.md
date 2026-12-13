@@ -2,7 +2,7 @@
 
 Node agent that copies [MXL](https://github.com/dmf-mxl/mxl) flows from a domain on one server into a domain on another server, over **MXL Fabrics**, which runs on libfabric and uses RDMA writes: the `efa` provider on AWS and `verbs` (RoCE or InfiniBand) on premises. The libfabric `tcp` provider also works, without RDMA, for testing. It implements the **Agent API** of the *MXL Flow Replication Control API* specification: one agent per host owns every MXL and Fabrics object, and a controller drives agents over REST.
 
-A Postman collection in [`postman/`](postman/) plays the controller, so you can run a full replication without writing one.
+A Postman collection in [`postman/`](postman/) plays the controller across three hosts, so you can run a full replication without writing one. Specifications and guides are in [`docs/`](docs/README.md).
 
 ```
  controller (Postman)            REST /agent/v1
@@ -45,18 +45,34 @@ The agent always uses libfabric; the *provider* is the libfabric back end for th
 
 `auto` (the default) picks the best RDMA interface, `efa` before `verbs`, and never falls back to `tcp` or `shm`: on a host without RDMA it answers `422 interface-not-found` until `tcp` is named explicitly. Both ends of one replication must use the same provider.
 
-## Quick start (docker compose, one machine, tcp test set-up)
+## Testing with Postman (three hosts)
+
+The collection in [`postman/`](postman/) plays the controller against three agents: **A** is the source host, **B** and **C** are destination hosts. It copies a flow from A to B, then to C through the same initiator (fan-out), checks delivery on each destination and tears everything down.
+
+1. Import `postman/mxl-flow-replicator.postman_collection.json` and one environment:
+   - `aws-efa.postman_environment.json`: AWS instances, provider `efa`
+   - `on-prem-verbs.postman_environment.json`: on-premises hosts, provider `verbs`
+   - `docker-compose-local.postman_environment.json`: the local test set-up below, provider `tcp`
+2. Set `agentA`, `agentB` and `agentC` to the three agents' URLs. A media function on A must be writing the flow to replicate: set `sourceFlowId` to choose it, or leave it empty to use the first active flow on A.
+3. Run folders **0 → 5** with the Collection Runner: health, discovery, A → B, A → C, monitor, teardown. For a single destination run 0, 1, 2 (or 3), then 5.
+
+Folder 6 checks error responses and creates nothing; folder 7 holds single requests (fixed RDMA port, event stream, force delete).
+
+## Local test set-up (docker compose, one machine, tcp)
 
 ```bash
-docker compose up --build        # agent A on :8081 (with test sources), agent B on :8082
+docker compose up --build        # agents A, B, C on :8081, :8082, :8083
 ```
 
-Then import into Postman:
+The collection does not create flows. On this set-up, start a synthetic source on A first (test sources are enabled in the compose file only):
 
-- `postman/mxl-flow-replicator.postman_collection.json`
-- `postman/docker-compose-local.postman_environment.json` (tcp test set-up; `aws-efa` and `on-prem-verbs` environments are for real hosts)
+```bash
+DOMAIN_A=$(curl -s localhost:8081/agent/v1/domains | jq -r '.domains[0].id')
+curl -s -X POST localhost:8081/agent/v1/test-sources -H 'content-type: application/json' \
+  -d "{\"domainId\":\"$DOMAIN_A\",\"kind\":\"video\"}"      # or "audio", "data"
+```
 
-Run folders **0 → 5** with the Collection Runner. They discover both agents, start a test video flow on A, create the target on B, create the initiator on A, attach, check that grains arrive on B and tear everything down. Without Postman:
+Then run the collection with the `docker-compose-local` environment. Without Postman, `scripts/e2e-local.sh` runs one A → B cycle:
 
 ```bash
 AGENT_A=http://localhost:8081 AGENT_B=http://localhost:8082 scripts/e2e-local.sh          # video

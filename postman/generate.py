@@ -3,7 +3,9 @@
 
     python3 postman/generate.py
 
-Writes postman/mxl-flow-replicator.postman_collection.json and two environments.
+Writes postman/mxl-flow-replicator.postman_collection.json and three environments
+(AWS/efa, on-premises/verbs, local tcp test set-up), each with three agents: A is the
+source host, B and C are destination hosts.
 """
 import json
 import uuid
@@ -63,157 +65,162 @@ def folder(name, desc, items):
 
 WAIT = lambda ms: [f"// Give the data path time to move some grains.", f"setTimeout(() => {{}}, {ms});"]
 
+AGENTS = (("A", "agentA"), ("B", "agentB"), ("C", "agentC"))
+
 # --------------------------------------------------------------------------------------------
 health = folder(
     "0. Agent health",
-    "Liveness, identity and Prometheus metrics of both agents. Not protected by the API token.",
-    [
-        req("A · Health", "GET", "agentA", "/healthz", tests=status(200) + [
+    "Liveness and identity of the three agents. `/healthz` and `/metrics` are not protected by the API token.",
+    [item for (n, base) in AGENTS for item in (
+        req(f"{n} · Health", "GET", base, "/healthz", tests=status(200) + [
             "pm.test('status ok', () => pm.expect(pm.response.json().status).to.eql('ok'));"]),
-        req("A · Info", "GET", "agentA", "/agent/v1/info", tests=status(200) + [
+        req(f"{n} · Info", "GET", base, "/agent/v1/info", tests=status(200) + [
             "const j = pm.response.json();",
             "pm.test('MXL loaded', () => pm.expect(j.mxlVersion).to.be.a('string'));",
-            "if (!j.testSourcesEnabled) console.warn('Agent A has AGENT_ENABLE_TEST_SOURCES=false: folder 2 will fail; create the source flow with a real media function instead.');"]),
-        req("B · Health", "GET", "agentB", "/healthz", tests=status(200)),
-        req("B · Info", "GET", "agentB", "/agent/v1/info", tests=status(200)),
-    ],
+            f"console.log('{n}: node', j.nodeId, 'default provider', j.defaultProvider, 'MXL', j.mxlVersion);"]),
+    )],
 )
 
 discovery = folder(
     "1. Discovery",
-    "What a controller reads from each node: fabric interfaces, MXL domains and the flows in them.\n\nSaves `domainA` and `domainB` (first domain of each agent) for the next folders.",
+    "What the controller reads before replicating: fabric interfaces on every host, the first MXL domain of each agent "
+    "(`domainA`, `domainB`, `domainC`), and the source flow on A.\n\n"
+    "**Source flow:** set `sourceFlowId` in the environment to replicate a specific flow. Left empty, 1.7 picks the first flow "
+    "on A that is `active` (a media function is writing it) and `replicable` (video, audio or data). Saves `flowId` and `flowDef`.",
     [
-        req("A · List fabric interfaces", "GET", "agentA", "/agent/v1/interfaces", tests=status(200) + [
-            "const j = pm.response.json();",
-            "pm.test('has interfaces', () => pm.expect(j.interfaces.length).to.be.above(0));",
-            "const p = pm.variables.get('provider');",
-            "if (p === 'efa' || p === 'verbs') pm.test('A has an RDMA interface for ' + p, () => pm.expect(j.interfaces.some(i => i.rdma && i.provider === p)).to.eql(true));",
-            "console.log(j.interfaces.map(i => `${i.provider} ${i.node} rdma=${i.rdma}`).join('\\n'));"],
-            desc="`mxlFabricsGetInterfaces`: provider, node address, `rdma` and capabilities. Production hosts need an RDMA interface: `efa` on AWS, `verbs` on premises. Filter with `?provider=verbs&node=10.0.0.1`."),
-        req("B · List fabric interfaces ({{provider}})", "GET", "agentB", "/agent/v1/interfaces", query=[("provider", "{{provider}}")], tests=status(200) + [
-            "const j = pm.response.json();",
-            "pm.test('B has an interface for {{provider}}', () => pm.expect(j.interfaces.length).to.be.above(0));"]),
-        req("A · List domains", "GET", "agentA", "/agent/v1/domains", tests=status(200) + [
-            "const d = pm.response.json().domains;",
-            "pm.test('one or more domains', () => pm.expect(d.length).to.be.above(0));",
-            "pm.collectionVariables.set('domainA', d[0].id);"]),
-        req("B · List domains", "GET", "agentB", "/agent/v1/domains", tests=status(200) + [
-            "const d = pm.response.json().domains;",
-            "pm.collectionVariables.set('domainB', d[0].id);"]),
-        req("A · Get domain", "GET", "agentA", "/agent/v1/domains/{{domainA}}", tests=status(200) + [
-            "pm.test('domain on tmpfs', () => pm.expect(pm.response.json().isTmpfs).to.eql(true));"]),
-        req("A · List flows in domain", "GET", "agentA", "/agent/v1/domains/{{domainA}}/flows", tests=status(200)),
-    ],
-)
-
-test_source = folder(
-    "2. Test source on A (optional)",
-    "Writes a synthetic 1080p50 v210 video flow into domain A, so there is something to replicate. "
-    "Needs `AGENT_ENABLE_TEST_SOURCES=true` on agent A. Skip this folder and set `flowId` by hand to replicate a real flow.\n\n"
-    "Saves `testSourceId` and `flowId`.",
-    [
-        req("A · Create video test source", "POST", "agentA", "/agent/v1/test-sources",
-            body={"domainId": "{{domainA}}", "kind": "video", "label": "CAM1 test", "grainRate": {"numerator": 50, "denominator": 1}},
-            tests=status(201) + [
-                "const j = pm.response.json();",
-                "pm.collectionVariables.set('testSourceId', j.id);",
-                "pm.collectionVariables.set('flowId', j.flowId);",
-                "pm.test('writing', () => pm.expect(j.state).to.eql('ACTIVE'));"],
-            desc="`kind`: `video` (1080p v210), `audio` (float32, `channelCount`) or `data` (video/smpte291). Or pass a full `flowDef`."),
-        req("A · Get test source", "GET", "agentA", "/agent/v1/test-sources/{{testSourceId}}",
-            pre=WAIT(1000), tests=status(200) + [
-                "pm.test('grains written', () => pm.expect(pm.response.json().stats.units).to.be.above(0));"]),
-    ],
-)
-
-replicate = folder(
-    "3. Replicate flow A → B (controller workflow)",
-    "The six steps from the specification, in order. The destination is prepared first, because only target setup produces the `TargetInfo` the source needs.\n\n"
-    "1. Read the source flow definition on A\n2. Create the target (replica flow + Fabrics target) on B → `targetInfo`\n"
-    "3. Create (or reuse) the initiator for the flow on A\n4. Attach B's `targetInfo` to A's initiator\n5. Verify on B that grains arrive\n\n"
-    "Run the whole folder with the Collection Runner. Saves `flowDef`, `targetId`, `targetInfoJson`, `initiatorId`.",
-    [
-        req("3.1 A · Get source flow", "GET", "agentA", "/agent/v1/domains/{{domainA}}/flows/{{flowId}}", tests=status(200) + [
+        *[req(f"1.{i + 1} {n} · Fabric interfaces ({{{{provider}}}})", "GET", base, "/agent/v1/interfaces",
+              query=[("provider", "{{provider}}")], tests=status(200) + [
+                  "const j = pm.response.json();",
+                  "const p = pm.variables.get('provider');",
+                  f"pm.test('{n} has a Remote Write interface for ' + p, () => pm.expect(j.interfaces.some(i => i.remoteWrite)).to.eql(true));",
+                  f"if (p === 'efa' || p === 'verbs') pm.test('{n} interface is RDMA', () => pm.expect(j.interfaces.some(i => i.rdma)).to.eql(true));",
+                  "console.log(j.interfaces.map(i => `${i.provider} ${i.node} rdma=${i.rdma}`).join('\\n'));"],
+              desc="`efa` on AWS, `verbs` on premises; every host of one replication must offer the same provider.")
+          for i, (n, base) in enumerate(AGENTS)],
+        *[req(f"1.{i + 4} {n} · List domains", "GET", base, "/agent/v1/domains", tests=status(200) + [
+              "const d = pm.response.json().domains;",
+              f"pm.test('{n} serves a domain', () => pm.expect(d.length).to.be.above(0));",
+              f"pm.collectionVariables.set('domain{n}', d[0].id);",
+              f"console.log('domain{n} =', d[0].id, d[0].label, d[0].path);"])
+          for i, (n, base) in enumerate(AGENTS)],
+        req("1.7 A · Pick the source flow", "GET", "agentA", "/agent/v1/domains/{{domainA}}/flows", tests=status(200) + [
+            "const flows = pm.response.json().flows;",
+            "const wanted = pm.variables.get('sourceFlowId');",
+            "const f = wanted ? flows.find(x => x.id === wanted) : flows.find(x => x.active && x.replicable);",
+            "pm.test(wanted ? 'sourceFlowId exists on A' : 'A has an active, replicable flow', () => pm.expect(f, 'no such flow on A').to.be.an('object'));",
+            "if (f) { pm.collectionVariables.set('flowId', f.id); console.log('source flow', f.id, f.label, f.mediaType); }",
+            "console.log(flows.map(x => `${x.id} ${x.label} active=${x.active} replicable=${x.replicable}`).join('\\n'));"],
+            desc="Lists every flow in domain A and chooses the source flow (see the folder description)."),
+        req("1.8 A · Get source flow", "GET", "agentA", "/agent/v1/domains/{{domainA}}/flows/{{flowId}}", tests=status(200) + [
             "const j = pm.response.json();",
             "pm.test('replicable format', () => pm.expect(j.replicable).to.eql(true));",
             "pm.test('has a writer', () => pm.expect(j.active).to.eql(true));"],
             desc="Ring geometry, head index and the current TAI index. `headIndex` close to `currentIndex` means the source is live."),
-        req("3.2 A · Get source flow definition", "GET", "agentA", "/agent/v1/domains/{{domainA}}/flows/{{flowId}}/definition", tests=status(200) + [
+        req("1.9 A · Get source flow definition", "GET", "agentA", "/agent/v1/domains/{{domainA}}/flows/{{flowId}}/definition", tests=status(200) + [
             "pm.collectionVariables.set('flowDef', JSON.stringify(pm.response.json()));",
             "pm.test('definition has the flow id', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('flowId')));"],
-            desc="The exact `flow_def.json`. The replica must use it unchanged: MXL Fabrics does not check media formats."),
-        req("3.3 B · Create target (replica)", "POST", "agentB", "/agent/v1/targets",
-            body='{\n  "domainId": "{{domainB}}",\n  "flowDef": {{flowDef}},\n  "flowOptions": { "urn:x-mxl:option:history_duration/v1.0": 200000000 },\n  "interface": { "provider": "{{provider}}" },\n  "label": "replication CAM1 A to B"\n}',
-            tests=status(201) + [
-                "const j = pm.response.json();",
-                "pm.collectionVariables.set('targetId', j.id);",
-                "pm.collectionVariables.set('targetInfoJson', JSON.stringify(j.targetInfo));",
-                "pm.test('target ready', () => pm.expect(j.state).to.be.oneOf(['READY', 'ACTIVE']));",
-                "pm.test('target info present', () => pm.expect(j.targetInfo.length).to.be.above(10));",
-                "console.log('target listens on', j.interface.provider, j.interface.node, j.interface.service);"],
-            desc="Creates the replica flow in domain B with the source definition (same flow id), wraps its writer in a Fabrics target and returns `targetInfo`. "
-                 "`interface.node` / `interface.service` are optional: by default the agent uses `FABRICS_NODE` and a port from `FABRICS_TARGET_PORTS`."),
-        req("3.4 A · Create initiator", "POST", "agentA", "/agent/v1/initiators",
-            body={"domainId": "{{domainA}}", "flowId": "{{flowId}}", "interface": {"provider": "{{provider}}"}},
-            tests=status(200, 201) + [
-                "const j = pm.response.json();",
-                "pm.collectionVariables.set('initiatorId', j.id);",
-                "pm.test('201 = new, 200 = existing initiator reused', () => true);"],
-            desc="Idempotent per (flow, provider, node): a second call returns the same initiator with 200, which is how fan-out to more destinations works."),
-        req("3.5 A · Attach target to initiator", "POST", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets",
-            body='{\n  "targetInfo": {{targetInfoJson}},\n  "targetRef": "{{targetId}}",\n  "label": "node-b"\n}',
-            tests=status(202) + [
-                "pm.test('attaching', () => pm.expect(pm.response.json().state).to.be.oneOf(['ATTACHING', 'ATTACHED']));"],
-            desc="Relays B's `targetInfo` to A (`mxlFabricsInitiatorAddTarget`). `targetRef` is the controller's handle for this destination; using the remote target id keeps it unique."),
-        req("3.6 A · Get initiator", "GET", "agentA", "/agent/v1/initiators/{{initiatorId}}", pre=WAIT(1500), tests=status(200) + [
-            "const j = pm.response.json();",
-            "pm.test('initiator active', () => pm.expect(j.state).to.eql('ACTIVE'));",
-            "pm.test('target attached', () => pm.expect(j.targets.map(t => t.state)).to.include('ATTACHED'));",
-            "pm.test('grains sent', () => pm.expect(j.stats.units).to.be.above(0));"]),
-        req("3.7 B · Get target (delivery check)", "GET", "agentB", "/agent/v1/targets/{{targetId}}", pre=WAIT(1000), tests=status(200) + [
-            "const j = pm.response.json();",
-            "pm.test('target ACTIVE', () => pm.expect(j.state).to.eql('ACTIVE'));",
-            "pm.test('grains committed on B', () => pm.expect(j.stats.units).to.be.above(0));",
-            "pm.test('latency at most 2 grains', () => pm.expect(j.stats.latency).to.be.at.most(2));",
-            "console.log(`B committed ${j.stats.units} grains, latency ${j.stats.latency}`);"],
-            desc="The authoritative delivery check: the destination's committed grain counter and latency (current TAI index minus last committed index)."),
-        req("3.8 B · Get replica flow", "GET", "agentB", "/agent/v1/domains/{{domainB}}/flows/{{flowId}}", tests=status(200) + [
-            "const j = pm.response.json();",
-            "pm.test('replica has a writer', () => pm.expect(j.active).to.eql(true));",
-            "pm.test('replica head near now', () => pm.expect(j.currentIndex - j.headIndex).to.be.at.most(3));"]),
-        req("3.9 B · Metrics", "GET", "agentB", "/metrics", tests=status(200) + [
-            "pm.test('target series present', () => pm.expect(pm.response.text()).to.include('role=\"target\"'));"]),
+            desc="The exact `flow_def.json`. Every replica uses it unchanged: MXL Fabrics does not check media formats."),
     ],
 )
+
+
+def replicate(n, num):
+    base, dom, tid, tinfo = f"agent{n}", f"domain{n}", f"targetId{n}", f"targetInfo{n}"
+    first = n == "B"
+    return folder(
+        f"{num}. Replicate A → {n}" + ("" if first else " (fan-out: same initiator)"),
+        (f"Copies the source flow from A into {n}'s domain. The destination is prepared first, because only target set-up produces the `targetInfo` the source needs.\n\n"
+         f"1. Create the target (replica flow + Fabrics target) on {n} → `targetInfo`\n"
+         "2. Create the initiator for the flow on A, or reuse it (200)\n"
+         f"3. Attach {n}'s `targetInfo` to A's initiator\n"
+         f"4. Verify on {n} that grains arrive\n\n"
+         + ("" if first else "A second destination needs no second read of the source: the same initiator writes every grain to every attached target. "
+            "This folder also runs on its own (after folders 0 and 1) to test A → C alone.\n\n")
+         + f"Saves `{tid}`, `{tinfo}`, `initiatorId`."),
+        [
+            req(f"{num}.1 {n} · Create target (replica)", "POST", base, "/agent/v1/targets",
+                body='{\n  "domainId": "{{' + dom + '}}",\n  "flowDef": {{flowDef}},\n  "flowOptions": { "urn:x-mxl:option:history_duration/v1.0": 200000000 },\n  "interface": { "provider": "{{provider}}" },\n  "label": "replica on ' + n + '"\n}',
+                tests=status(201) + [
+                    "const j = pm.response.json();",
+                    f"pm.collectionVariables.set('{tid}', j.id);",
+                    f"pm.collectionVariables.set('{tinfo}', JSON.stringify(j.targetInfo));",
+                    "pm.test('target ready', () => pm.expect(j.state).to.be.oneOf(['READY', 'ACTIVE']));",
+                    "pm.test('target info present', () => pm.expect(j.targetInfo.length).to.be.above(10));",
+                    f"console.log('{n} target', j.id, 'on', j.interface.provider, j.interface.node || '', j.interface.service || '');"],
+                desc=f"Creates the replica flow in {n}'s domain with the source definition (same flow id), wraps its writer in a Fabrics target and returns `targetInfo`. "
+                     "A 409 `destination-flow-has-writer` means a replica of this flow already exists there: run the teardown folder first."),
+            req(f"{num}.2 A · Create or reuse initiator", "POST", "agentA", "/agent/v1/initiators",
+                body={"domainId": "{{domainA}}", "flowId": "{{flowId}}", "interface": {"provider": "{{provider}}"}},
+                tests=status(200, 201) + [
+                    "const j = pm.response.json();",
+                    "pm.collectionVariables.set('initiatorId', j.id);",
+                    ("console.log(pm.response.code === 201 ? 'initiator created' : 'existing initiator reused');" if first else
+                     "console.log(pm.response.code === 200 ? 'fan-out: existing initiator reused' : 'initiator created (A to C run on its own)');")],
+                desc="Idempotent per (flow, provider, node): the first call creates the initiator (201), later calls return the same one (200)."),
+            req(f"{num}.3 A · Attach {n}", "POST", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets",
+                body='{\n  "targetInfo": {{' + tinfo + '}},\n  "targetRef": "{{' + tid + '}}",\n  "label": "node-' + n.lower() + '"\n}',
+                tests=status(202) + [
+                    "pm.test('attaching', () => pm.expect(pm.response.json().state).to.be.oneOf(['ATTACHING', 'ATTACHED']));"],
+                desc=f"Relays {n}'s `targetInfo` to A. `targetRef` is the controller's handle for this destination; the remote target id keeps it unique."),
+            req(f"{num}.4 A · Get initiator", "GET", "agentA", "/agent/v1/initiators/{{initiatorId}}", pre=WAIT(1500), tests=status(200) + [
+                "const j = pm.response.json();",
+                "pm.test('initiator active', () => pm.expect(j.state).to.eql('ACTIVE'));",
+                f"const t = j.targets.find(x => x.targetRef === pm.collectionVariables.get('{tid}'));",
+                f"pm.test('{n} attached', () => pm.expect(t && t.state).to.eql('ATTACHED'));",
+                "console.log('attachments:', j.targets.map(x => `${x.label} ${x.state}`).join(', '));"],
+                desc="Attachment state says the initiator is writing to the target; it is not proof of delivery. The next request is."),
+            req(f"{num}.5 {n} · Delivery check", "GET", base, "/agent/v1/targets/{{" + tid + "}}", pre=WAIT(1000), tests=status(200) + [
+                "const j = pm.response.json();",
+                "pm.test('target ACTIVE', () => pm.expect(j.state).to.eql('ACTIVE'));",
+                f"pm.test('grains committed on {n}', () => pm.expect(j.stats.units).to.be.above(0));",
+                "pm.test('latency at most 2 grains', () => pm.expect(j.stats.latency).to.be.at.most(2));",
+                f"console.log(`{n} committed ${{j.stats.units}} units, latency ${{j.stats.latency}}`);"],
+                desc="The authoritative delivery check: committed units and latency (current TAI index minus last committed index) on the destination."),
+            req(f"{num}.6 {n} · Get replica flow", "GET", base, "/agent/v1/domains/{{" + dom + "}}/flows/{{flowId}}", tests=status(200) + [
+                "const j = pm.response.json();",
+                "pm.test('replica has a writer', () => pm.expect(j.active).to.eql(true));",
+                "pm.test('replica head near now', () => pm.expect(j.currentIndex - j.headIndex).to.be.at.most(3));"],
+                desc=f"The replica is an ordinary MXL flow in {n}'s domain with the source flow id: media functions on {n} open it like a local flow."),
+        ],
+    )
+
+
+rep_b = replicate("B", 2)
+rep_c = replicate("C", 3)
 
 monitor = folder(
     "4. Monitor",
-    "Read-only views a controller polls. For push updates use `GET /agent/v1/events`, a Server-Sent Events stream "
-    "(in folder 7; open it in a browser, with `curl -N`, or on its own in Postman).",
+    "Read-only views a controller polls. For push updates use `GET /agent/v1/events`, a Server-Sent Events stream (folder 7).",
     [
         req("A · List initiators", "GET", "agentA", "/agent/v1/initiators", tests=status(200)),
-        req("A · List attached targets", "GET", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets", tests=status(200)),
-        req("A · Get attached target", "GET", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets/{{targetId}}", tests=status(200)),
+        req("A · List attachments", "GET", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets", tests=status(200) + [
+            "console.log(pm.response.json().targets.map(x => `${x.label} ${x.state}`).join(', '));"]),
         req("B · List targets", "GET", "agentB", "/agent/v1/targets", tests=status(200)),
+        req("C · List targets", "GET", "agentC", "/agent/v1/targets", tests=status(200)),
         req("A · Metrics", "GET", "agentA", "/metrics", tests=status(200)),
+        req("B · Metrics", "GET", "agentB", "/metrics", tests=status(200)),
+        req("C · Metrics", "GET", "agentC", "/metrics", tests=status(200)),
     ],
 )
 
+GONE_OK = status(204, 404)
 teardown = folder(
     "5. Teardown",
-    "Reverse order: stop sending first, then remove the receiver. Deleting the target releases the replica's writer, so MXL removes the replica flow.",
+    "Source first, then receivers: detach each destination, delete the initiator, then delete the targets. "
+    "A 404 counts as success, so this folder also cleans up after a run that covered only B or only C.",
     [
-        req("5.1 A · Detach target", "DELETE", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets/{{targetId}}", tests=status(204)),
-        req("5.2 A · Delete initiator", "DELETE", "agentA", "/agent/v1/initiators/{{initiatorId}}", tests=status(204),
+        req("5.1 A · Detach C", "DELETE", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets/{{targetIdC}}", tests=GONE_OK),
+        req("5.2 A · Detach B", "DELETE", "agentA", "/agent/v1/initiators/{{initiatorId}}/targets/{{targetIdB}}", tests=GONE_OK),
+        req("5.3 A · Delete initiator", "DELETE", "agentA", "/agent/v1/initiators/{{initiatorId}}", tests=GONE_OK,
             desc="Refused with 409 while targets are attached, unless `?force=true`."),
-        req("5.3 B · Delete target", "DELETE", "agentB", "/agent/v1/targets/{{targetId}}", tests=status(204)),
-        req("5.4 A · Delete test source", "DELETE", "agentA", "/agent/v1/test-sources/{{testSourceId}}", tests=status(204, 404)),
+        req("5.4 B · Delete target", "DELETE", "agentB", "/agent/v1/targets/{{targetIdB}}", tests=GONE_OK),
+        req("5.5 C · Delete target", "DELETE", "agentC", "/agent/v1/targets/{{targetIdC}}", tests=GONE_OK),
     ],
 )
 
 errors = folder(
     "6. Error cases",
-    "Each returns RFC 9457 problem details: `{type, title, status, detail, mxlStatus?}`.",
+    "Each returns RFC 9457 problem details: `{type, title, status, detail, mxlStatus?}`. Nothing is created.",
     [
         req("B · Event flow is refused (422)", "POST", "agentB", "/agent/v1/targets",
             body={"domainId": "{{domainB}}", "flowDef": {"id": "11111111-2222-3333-4444-555555555555", "format": "urn:x-nmos:format:event", "label": "events"}},
@@ -221,7 +228,7 @@ errors = folder(
         req("A · Unknown flow (404)", "POST", "agentA", "/agent/v1/initiators",
             body={"domainId": "{{domainA}}", "flowId": "00000000-0000-0000-0000-000000000000"},
             tests=status(404) + ["pm.test('flow-not-found', () => pm.expect(pm.response.json().type).to.eql('flow-not-found'));"]),
-        req("A · Unknown domain (404)", "GET", "agentA", "/agent/v1/domains/00000000-0000-0000-0000-000000000000/flows",
+        req("C · Unknown domain (404)", "GET", "agentC", "/agent/v1/domains/00000000-0000-0000-0000-000000000000/flows",
             tests=status(404) + ["pm.test('domain-not-found', () => pm.expect(pm.response.json().type).to.eql('domain-not-found'));"]),
         req("B · Invalid flow definition (400)", "POST", "agentB", "/agent/v1/targets",
             body={"domainId": "{{domainB}}", "flowDef": {"label": "no id"}},
@@ -233,84 +240,65 @@ errors = folder(
 
 extras = folder(
     "7. More scenarios",
-    "Not part of the happy path. Run individually after adjusting variables.",
+    "Not part of the run order. Run individually after adjusting variables.",
     [
-        req("A · Create audio test source (2 ch float32)", "POST", "agentA", "/agent/v1/test-sources",
-            body={"domainId": "{{domainA}}", "kind": "audio", "label": "MIC1 test", "channelCount": 2},
-            tests=status(201) + ["pm.collectionVariables.set('testSourceId', pm.response.json().id);",
-                                 "pm.collectionVariables.set('flowId', pm.response.json().flowId);"]),
-        req("A · Create data test source (ST 291)", "POST", "agentA", "/agent/v1/test-sources",
-            body={"domainId": "{{domainA}}", "kind": "data", "label": "ANC test"},
-            tests=status(201) + ["pm.collectionVariables.set('testSourceId', pm.response.json().id);",
-                                 "pm.collectionVariables.set('flowId', pm.response.json().flowId);"]),
-        req("A · List test sources", "GET", "agentA", "/agent/v1/test-sources", tests=status(200)),
-        req("B · Create target on a fixed RDMA port (verbs, on premises)", "POST", "agentB", "/agent/v1/targets",
-            body='{\n  "domainId": "{{domainB}}",\n  "flowDef": {{flowDef}},\n  "interface": { "provider": "verbs", "node": "10.130.40.21", "service": "23550" }\n}',
-            desc="On-premises hosts with several RoCE/InfiniBand ports: bind the target to one RDMA NIC's IP and a chosen port."),
+        req("C · Create target on a fixed RDMA port (verbs, on premises)", "POST", "agentC", "/agent/v1/targets",
+            body='{\n  "domainId": "{{domainC}}",\n  "flowDef": {{flowDef}},\n  "interface": { "provider": "verbs", "node": "10.130.40.31", "service": "23550" }\n}',
+            desc="On-premises hosts with several RoCE/InfiniBand ports: bind the target to one RDMA NIC's IP and a chosen port. Save the response's `id` and `targetInfo` into `targetIdC` / `targetInfoC` to attach it with 3.3."),
         req("A · Create initiator on a fixed RDMA port (verbs, on premises)", "POST", "agentA", "/agent/v1/initiators",
             body={"domainId": "{{domainA}}", "flowId": "{{flowId}}", "interface": {"provider": "verbs", "node": "10.130.40.12"}}),
-        req("B · Create target over EFA (AWS)", "POST", "agentB", "/agent/v1/targets",
-            body='{\n  "domainId": "{{domainB}}",\n  "flowDef": {{flowDef}},\n  "interface": { "provider": "efa" }\n}',
-            desc="AWS: name only the provider. No node and no service: each instance has one EFA and the agent picks it."),
-        req("A · Create initiator over EFA (AWS)", "POST", "agentA", "/agent/v1/initiators",
-            body={"domainId": "{{domainA}}", "flowId": "{{flowId}}", "interface": {"provider": "efa"}}),
         req("A · Event stream (SSE)", "GET", "agentA", "/agent/v1/events",
-            desc="Long-lived stream. Each event: `{kind, objectId, state, detail, nodeId, timestamp}`. It never ends: open it manually, not in the Collection Runner."),
+            desc="Long-lived stream. Each event: `{kind, objectId, state, detail, nodeId, timestamp}`. It never ends: open it on its own, not in the Collection Runner."),
         req("A · Force-delete initiator with targets", "DELETE", "agentA", "/agent/v1/initiators/{{initiatorId}}", query=[("force", "true")]),
     ],
 )
 
+VARS = ["agentA", "agentB", "agentC", "provider", "apiToken", "sourceFlowId"]
 collection = {
     "info": {
         "_postman_id": uid("collection"),
-        "name": "MXL Flow Replicator — Agent API",
+        "name": "MXL Flow Replicator — Agent API (3 hosts)",
         "description": (
-            "Plays the **controller** against two MXL Flow Replicator agents: A (source host) and B (destination host).\n\n"
-            "Run folders 0 → 5 in order with the Collection Runner for a full replication cycle: discovery, a test source on A, "
-            "target on B, initiator on A, attach, delivery check on B, teardown.\n\n"
-            "Variables (collection level): `agentA`, `agentB` (base URLs), `provider` (`efa` on AWS, `verbs` on premises, `tcp` only for the docker-compose test set-up), "
-            "`apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts."
+            "Plays the **controller** against three MXL Flow Replicator agents: **A** is the source host, **B** and **C** are destination hosts. "
+            "A's flow is copied to B, then to C through the same initiator (fan-out).\n\n"
+            "Run folders 0 → 5 in order with the Collection Runner: health, discovery, A → B, A → C, monitor, teardown. "
+            "For one destination only, run 0, 1, then 2 (or 3), then 5.\n\n"
+            "**Before running:** a media function on A must be writing the flow to replicate. Set `sourceFlowId` to choose it, or leave it empty to use the first active flow on A.\n\n"
+            "Environment variables: `agentA`, `agentB`, `agentC` (base URLs), `provider` (`efa` on AWS, `verbs` on premises, `tcp` only for the local test set-up), "
+            "`sourceFlowId` (optional), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts."
         ),
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     },
     "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{apiToken}}", "type": "string"}]},
-    "variable": [
-        {"key": "agentA", "value": "http://localhost:8081"},
-        {"key": "agentB", "value": "http://localhost:8082"},
-        {"key": "provider", "value": "verbs"},
-        {"key": "apiToken", "value": ""},
-        {"key": "domainA", "value": ""},
-        {"key": "domainB", "value": ""},
-        {"key": "flowId", "value": ""},
-        {"key": "flowDef", "value": "{}"},
-        {"key": "testSourceId", "value": ""},
-        {"key": "targetId", "value": ""},
-        {"key": "targetInfoJson", "value": "\"\""},
-        {"key": "initiatorId", "value": ""},
-    ],
-    "item": [health, discovery, test_source, replicate, monitor, teardown, errors, extras],
+    "variable": [{"key": k, "value": v} for k, v in [
+        ("agentA", "http://host-a:8080"), ("agentB", "http://host-b:8080"), ("agentC", "http://host-c:8080"),
+        ("provider", "verbs"), ("apiToken", ""), ("sourceFlowId", ""),
+        ("domainA", ""), ("domainB", ""), ("domainC", ""), ("flowId", ""), ("flowDef", "{}"), ("initiatorId", ""),
+        ("targetIdB", ""), ("targetInfoB", "\"\""), ("targetIdC", ""), ("targetInfoC", "\"\""),
+    ]],
+    "item": [health, discovery, rep_b, rep_c, monitor, teardown, errors, extras],
 }
 
 
-def env(name, a, b, provider):
+def env(name, a, b, c, provider):
+    vals = {"agentA": a, "agentB": b, "agentC": c, "provider": provider, "apiToken": "", "sourceFlowId": ""}
     return {
         "id": uid("env-" + name),
         "name": name,
-        "values": [
-            {"key": "agentA", "value": a, "enabled": True},
-            {"key": "agentB", "value": b, "enabled": True},
-            {"key": "provider", "value": provider, "enabled": True},
-            {"key": "apiToken", "value": "", "enabled": True},
-        ],
+        "values": [{"key": k, "value": vals[k], "enabled": True} for k in VARS],
         "_postman_variable_scope": "environment",
     }
 
 
-(HERE / "mxl-flow-replicator.postman_collection.json").write_text(json.dumps(collection, indent=2) + "\n")
-(HERE / "docker-compose-local.postman_environment.json").write_text(
-    json.dumps(env("MXL replicator · local test (tcp, no RDMA)", "http://localhost:8081", "http://localhost:8082", "tcp"), indent=2) + "\n")
-(HERE / "aws-efa.postman_environment.json").write_text(
-    json.dumps(env("MXL replicator · AWS hosts (efa, edit URLs)", "http://host-a-public-ip:8080", "http://host-b-public-ip:8080", "efa"), indent=2) + "\n")
-(HERE / "on-prem-verbs.postman_environment.json").write_text(
-    json.dumps(env("MXL replicator · on-premises hosts (verbs, edit URLs)", "http://host-a.example:8080", "http://host-b.example:8080", "verbs"), indent=2) + "\n")
+def write(fname, obj):
+    (HERE / fname).write_text(json.dumps(obj, indent=2) + "\n")
+
+
+write("mxl-flow-replicator.postman_collection.json", collection)
+write("aws-efa.postman_environment.json",
+      env("MXL replicator · AWS, 3 hosts (efa, edit URLs)", "http://host-a-public-ip:8080", "http://host-b-public-ip:8080", "http://host-c-public-ip:8080", "efa"))
+write("on-prem-verbs.postman_environment.json",
+      env("MXL replicator · on premises, 3 hosts (verbs, edit URLs)", "http://host-a.example:8080", "http://host-b.example:8080", "http://host-c.example:8080", "verbs"))
+write("docker-compose-local.postman_environment.json",
+      env("MXL replicator · local test, 3 agents (tcp, no RDMA)", "http://localhost:8081", "http://localhost:8082", "http://localhost:8083", "tcp"))
 print("written")

@@ -1,11 +1,12 @@
-# TEST SET-UP ONLY. Two agents on one machine, each with its own MXL domain, connected over the libfabric
+# TEST SET-UP ONLY. Three agents on one machine, each with its own MXL domain, connected over the libfabric
 # `tcp` provider (no RDMA) on a private bridge network. Production hosts use efa (AWS) or verbs
-# (on premises): see deploy/docker-compose.host.yml. Agent A has test sources enabled, so the whole
-# controller workflow can be exercised with the Postman collection.
+# (on premises): see deploy/docker-compose.host.yml. Test sources are enabled, so a synthetic flow
+# can be started on A before running the Postman collection (see README, Quick start).
 #
 #   docker compose up --build
 #   Agent A (source):      http://localhost:8081/agent/v1
 #   Agent B (destination): http://localhost:8082/agent/v1
+#   Agent C (destination): http://localhost:8083/agent/v1
 
 x-agent: &agent
   build: .
@@ -47,6 +48,20 @@ services:
         ipv4_address: 172.28.0.12
     ports:
       - "8082:8080"
+
+  agent-c:
+    <<: *agent
+    hostname: node-c
+    environment:
+      <<: *env
+      AGENT_NODE_ID: node-c
+      MXL_DOMAINS: studio-c=/dev/shm/mxl
+      FABRICS_NODE: 172.28.0.13
+    networks:
+      fabric:
+        ipv4_address: 172.28.0.13
+    ports:
+      - "8083:8080"
 
 networks:
   fabric:
