@@ -51,7 +51,12 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|_| "unknown".into());
     tracing::info!(%mxl_version, "MXL libraries loaded");
 
-    let domains = DomainRegistry::load(&api, &cfg.domains, &cfg.domain_discovery)?;
+    let domains = DomainRegistry::load(
+        &api,
+        &cfg.domains,
+        &cfg.domain_discovery,
+        &cfg.domain_name_pattern,
+    )?;
     let (events, _) = broadcast::channel(1024);
     let ports = state::PortPool::new(cfg.port_range()?);
     let node_id = cfg.node_id();

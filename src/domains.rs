@@ -57,11 +57,17 @@ pub struct DomainView {
 pub struct DomainRegistry {
     api: MxlApi,
     roots: Vec<PathBuf>,
+    name_patterns: Vec<String>,
     domains: RwLock<BTreeMap<Uuid, Domain>>,
 }
 
 impl DomainRegistry {
-    pub fn load(api: &MxlApi, entries: &[String], roots: &[String]) -> anyhow::Result<Self> {
+    pub fn load(
+        api: &MxlApi,
+        entries: &[String],
+        roots: &[String],
+        name_patterns: &[String],
+    ) -> anyhow::Result<Self> {
         let mut domains = BTreeMap::new();
         for entry in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
             let (label, path) = match entry.split_once('=') {
@@ -93,6 +99,11 @@ impl DomainRegistry {
                 .filter(|r| !r.is_empty())
                 .map(PathBuf::from)
                 .collect(),
+            name_patterns: name_patterns
+                .iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect(),
             domains: RwLock::new(domains),
         };
         registry.refresh();
@@ -108,7 +119,7 @@ impl DomainRegistry {
         if self.roots.is_empty() {
             return;
         }
-        let found = discover(&self.roots);
+        let found = discover(&self.roots, &self.name_patterns);
         let mut map = self.domains.write().expect("domain registry lock");
         let known: HashSet<PathBuf> = map.values().map(|d| canonical(&d.path)).collect();
         for path in found {
@@ -217,10 +228,12 @@ fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// Directories one level below each root that hold an MXL domain: a `domain_def.json`, or at
-/// least one `<uuid>.mxl-flow` directory. Other directories (for example EC2 Instance
-/// Connect's `eic-hostkey-*`) are only listed, never opened or written to.
-fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
+/// Directories one level below each root that hold an MXL domain: a `domain_def.json`, at
+/// least one `<uuid>.mxl-flow` directory, or a name matching one of `name_patterns` (so an
+/// empty domain such as `/dev/shm/mxl-domain-B` is served before any flow exists). Other
+/// directories (for example EC2 Instance Connect's `eic-hostkey-*`) are only listed, never
+/// opened or written to.
+fn discover(roots: &[PathBuf], name_patterns: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for root in roots {
         let Ok(rd) = std::fs::read_dir(root) else {
@@ -233,7 +246,7 @@ fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
                 continue;
             }
             let path = entry.path();
-            if is_mxl_domain(&path) {
+            if name_patterns.iter().any(|p| glob_match(p, &name)) || is_mxl_domain(&path) {
                 out.push(canonical(&path));
             }
         }
@@ -241,6 +254,26 @@ fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
     out.sort();
     out.dedup();
     out
+}
+
+/// Minimal glob: `*` matches any run of characters, everything else matches literally.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !name.starts_with(first) || name.len() < first.len() + last.len() || !name.ends_with(last) {
+        return false;
+    }
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for mid in &parts[1..parts.len() - 1] {
+        match rest.find(mid) {
+            Some(i) => rest = &rest[i + mid.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 fn is_mxl_domain(path: &Path) -> bool {
@@ -505,5 +538,22 @@ impl Domain {
             max_sync_batch_size_hint: common.max_sync_batch_size_hint(),
             last_write_time: Some(info.runtime.last_write_time()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob_match;
+
+    #[test]
+    fn glob() {
+        assert!(glob_match("mxl*", "mxl"));
+        assert!(glob_match("mxl*", "mxl-domain-B"));
+        assert!(glob_match("mxl*", "mxl2"));
+        assert!(!glob_match("mxl*", "eic-hostkey-xJyWzLMq"));
+        assert!(glob_match("*-domain-*", "mxl-domain-C"));
+        assert!(glob_match("studio", "studio"));
+        assert!(!glob_match("studio", "studio2"));
+        assert!(!glob_match("a*b*c", "acb"));
     }
 }

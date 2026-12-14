@@ -30,6 +30,7 @@ services:
       AGENT_LISTEN: 0.0.0.0:8080
       MXL_DOMAINS: /dev/shm/mxl     # always served (created if missing)
       MXL_DOMAIN_DISCOVERY: /dev/shm   # plus every other MXL domain under /dev/shm (mxl2, mxl3, ...)
+      MXL_DOMAIN_NAME_PATTERN: mxl*    # empty directories named like this count as domains too
       FABRICS_PROVIDER: ${FABRICS_PROVIDER:?set FABRICS_PROVIDER to efa (AWS) or verbs (on premises)}
       FABRICS_NODE: ${FABRICS_NODE:-}
       FABRICS_INTERFACE_ALLOWLIST: ${FABRICS_NODE:-}

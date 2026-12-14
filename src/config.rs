@@ -37,6 +37,16 @@ pub struct Config {
     )]
     pub domain_discovery: Vec<String>,
 
+    /// Directory names under the discovery roots that are served as MXL domains even while
+    /// empty (no flow, no `domain_def.json`), comma separated globs. Empty disables it.
+    #[arg(
+        long,
+        env = "MXL_DOMAIN_NAME_PATTERN",
+        default_value = "mxl*",
+        value_delimiter = ','
+    )]
+    pub domain_name_pattern: Vec<String>,
+
     /// Path or file name of the MXL core library, loaded at runtime.
     #[arg(long, env = "MXL_LIB", default_value = "libmxl.so")]
     pub mxl_lib: String,

@@ -373,7 +373,8 @@ docker run -d --name mxl-agent --restart unless-stopped \
 | `-v /dev/shm:/dev/shm` | The host's whole `/dev/shm` | The agent must see every domain the media functions use; replicas appear in them |
 | `AGENT_NODE_ID` | Unique per host | Shown in `/info`, events and metrics |
 | `MXL_DOMAINS` | `label=path`, comma separated (default `/dev/shm/mxl`) | Always served, created if missing; the label names it in the API |
-| `MXL_DOMAIN_DISCOVERY` | Default `/dev/shm`; empty disables | Every sub-directory with a `domain_def.json` or `*.mxl-flow` flows is served too (e.g. `mxl2`, `mxl3`); new and removed domains are picked up without a restart; discovered domains are never written to |
+| `MXL_DOMAIN_DISCOVERY` | Default `/dev/shm`; empty disables | Every sub-directory with a `domain_def.json` or `*.mxl-flow` flows, or named like `MXL_DOMAIN_NAME_PATTERN`, is served too (e.g. `mxl2`, `mxl-domain-B`); new and removed domains are picked up without a restart; discovered domains are never written to |
+| `MXL_DOMAIN_NAME_PATTERN` | Default `mxl*` | Names of directories served as domains while still empty, so they can receive a first replica |
 | `FABRICS_PROVIDER` | `efa` on AWS, `verbs` on premises; `auto` picks the best RDMA interface; `tcp` for test set-ups only | Default when a request names none; the agent logs a warning when it is `tcp` |
 | `FABRICS_NODE` | Unset for `efa`; the RDMA NIC's IP for `verbs` on multi-port hosts | Chooses the NIC; an IP here makes EFA interface lookup fail |
 | `FABRICS_INTERFACE_ALLOWLIST` | Same IP as `FABRICS_NODE`, or unset | Stops requests binding other NICs |

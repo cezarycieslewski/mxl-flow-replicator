@@ -154,7 +154,8 @@ Every flag is also an environment variable.
 | `AGENT_LISTEN` | `0.0.0.0:8080` | Agent API address |
 | `AGENT_NODE_ID` | host name | Node identity reported to the controller |
 | `MXL_DOMAINS` | `/dev/shm/mxl` | Comma-separated `path` or `label=path`. A directory without `domain_def.json` gets one with a new id |
-| `MXL_DOMAIN_DISCOVERY` | `/dev/shm` | Directories scanned for more MXL domains, comma separated: every sub-directory holding a `domain_def.json` or `*.mxl-flow` flows is served too, and rescanned on each domain listing. Discovered domains are never written to; one without `domain_def.json` gets an id derived from its path. Empty disables discovery |
+| `MXL_DOMAIN_DISCOVERY` | `/dev/shm` | Directories scanned for more MXL domains, comma separated: every sub-directory holding a `domain_def.json` or `*.mxl-flow` flows, or named like `MXL_DOMAIN_NAME_PATTERN`, is served too, and rescanned on each domain listing. Discovered domains are never written to; one without `domain_def.json` gets an id derived from its path. Empty disables discovery |
+| `MXL_DOMAIN_NAME_PATTERN` | `mxl*` | Directory names under the discovery roots served as domains even while empty (no flow, no `domain_def.json` yet), comma separated globs; empty disables it |
 | `MXL_LIB` / `MXL_FABRICS_LIB` | `libmxl.so` / `libmxl-fabrics.so` | MXL libraries, loaded at runtime |
 | `FABRICS_PROVIDER` | `auto` | Default provider: `efa` (AWS), `verbs` (on premises), `auto` (best RDMA interface), or `tcp`/`shm` for testing only |
 | `FABRICS_NODE` | — | Default local fabric address: the RDMA NIC's IP for `verbs` and `tcp`; leave unset for `efa` |
