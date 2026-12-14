@@ -83,8 +83,8 @@ health = folder(
 
 discovery = folder(
     "1. Discovery",
-    "What the controller reads before replicating: fabric interfaces on every host, the first MXL domain of each agent "
-    "(`domainA`, `domainB`, `domainC`), and the source flow on A.\n\n"
+    "What the controller reads before replicating: fabric interfaces on every host, the MXL domain to use on each agent "
+    "(`domainA`, `domainB`, `domainC`: the one named by `domainSelectA/B/C`, or the first), and the source flow on A.\n\n"
     "**Source flow:** set `sourceFlowId` in the environment to replicate a specific flow. Left empty, 1.7 picks the first flow "
     "on A that is `active` (a media function is writing it) and `replicable` (video, audio or data). Saves `flowId` and `flowDef`.",
     [
@@ -100,8 +100,13 @@ discovery = folder(
         *[req(f"1.{i + 4} {n} · List domains", "GET", base, "/agent/v1/domains", tests=status(200) + [
               "const d = pm.response.json().domains;",
               f"pm.test('{n} serves a domain', () => pm.expect(d.length).to.be.above(0));",
-              f"pm.collectionVariables.set('domain{n}', d[0].id);",
-              f"console.log('domain{n} =', d[0].id, d[0].label, d[0].path);"])
+              "console.log(d.map(x => `${x.label} ${x.path} ${x.flowCount} flows ${x.source} ${x.id}`).join('\\n'));",
+              f"const want = (pm.variables.get('domainSelect{n}') || '').trim();",
+              "const pick = want ? d.find(x => x.id === want || x.label === want || x.path === want || x.path.endsWith('/' + want)) : d[0];",
+              f"pm.test('{n} domain ' + (want || '(first)') + ' found', () => pm.expect(pick, 'no domain matches ' + want).to.be.an('object'));",
+              f"if (pick) {{ pm.collectionVariables.set('domain{n}', pick.id); console.log('domain{n} =', pick.label, pick.path, pick.id); }}"],
+              desc="Lists every MXL domain the agent serves: configured ones and those discovered under `/dev/shm` (`source`), each with its `flowCount`. "
+                   f"Set `domainSelect{n}` in the environment (label, path, directory name such as `mxl2`, or id) to use a domain other than the first.")
           for i, (n, base) in enumerate(AGENTS)],
         req("1.7 A · Pick the source flow", "GET", "agentA", "/agent/v1/domains/{{domainA}}/flows", tests=status(200) + [
             "const flows = pm.response.json().flows;",
@@ -253,7 +258,7 @@ extras = folder(
     ],
 )
 
-VARS = ["agentA", "agentB", "agentC", "provider", "apiToken", "sourceFlowId"]
+VARS = ["agentA", "agentB", "agentC", "provider", "apiToken", "sourceFlowId", "domainSelectA", "domainSelectB", "domainSelectC"]
 collection = {
     "info": {
         "_postman_id": uid("collection"),
@@ -265,7 +270,7 @@ collection = {
             "For one destination only, run 0, 1, then 2 (or 3), then 5.\n\n"
             "**Before running:** a media function on A must be writing the flow to replicate. Set `sourceFlowId` to choose it, or leave it empty to use the first active flow on A.\n\n"
             "Environment variables: `agentA`, `agentB`, `agentC` (base URLs), `provider` (`efa` on AWS, `verbs` on premises), "
-            "`sourceFlowId` (optional), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts."
+            "`sourceFlowId` (optional), `domainSelectA/B/C` (optional: which domain to use on each host, by label, path, directory name or id), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts."
         ),
         "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     },
@@ -273,6 +278,7 @@ collection = {
     "variable": [{"key": k, "value": v} for k, v in [
         ("agentA", "http://host-a:8080"), ("agentB", "http://host-b:8080"), ("agentC", "http://host-c:8080"),
         ("provider", "verbs"), ("apiToken", ""), ("sourceFlowId", ""),
+        ("domainSelectA", ""), ("domainSelectB", ""), ("domainSelectC", ""),
         ("domainA", ""), ("domainB", ""), ("domainC", ""), ("flowId", ""), ("flowDef", "{}"), ("initiatorId", ""),
         ("targetIdB", ""), ("targetInfoB", "\"\""), ("targetIdC", ""), ("targetInfoC", "\"\""),
     ]],
@@ -281,7 +287,8 @@ collection = {
 
 
 def env(name, a, b, c, provider):
-    vals = {"agentA": a, "agentB": b, "agentC": c, "provider": provider, "apiToken": "", "sourceFlowId": ""}
+    vals = {"agentA": a, "agentB": b, "agentC": c, "provider": provider, "apiToken": "", "sourceFlowId": "",
+            "domainSelectA": "", "domainSelectB": "", "domainSelectC": ""}
     return {
         "id": uid("env-" + name),
         "name": name,

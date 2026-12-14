@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "f1266904-5173-5bfb-b94e-77b9ca821af4",
     "name": "MXL Flow Replicator \u2014 Agent API (3 hosts)",
-    "description": "Plays the **controller** against three MXL Flow Replicator agents: **A** is the source host, **B** and **C** are destination hosts. A's flow is copied to B, then to C through the same initiator (fan-out).\n\nRun folders 0 \u2192 5 in order with the Collection Runner: health, discovery, A \u2192 B, A \u2192 C, monitor, teardown. For one destination only, run 0, 1, then 2 (or 3), then 5.\n\n**Before running:** a media function on A must be writing the flow to replicate. Set `sourceFlowId` to choose it, or leave it empty to use the first active flow on A.\n\nEnvironment variables: `agentA`, `agentB`, `agentC` (base URLs), `provider` (`efa` on AWS, `verbs` on premises), `sourceFlowId` (optional), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts.",
+    "description": "Plays the **controller** against three MXL Flow Replicator agents: **A** is the source host, **B** and **C** are destination hosts. A's flow is copied to B, then to C through the same initiator (fan-out).\n\nRun folders 0 \u2192 5 in order with the Collection Runner: health, discovery, A \u2192 B, A \u2192 C, monitor, teardown. For one destination only, run 0, 1, then 2 (or 3), then 5.\n\n**Before running:** a media function on A must be writing the flow to replicate. Set `sourceFlowId` to choose it, or leave it empty to use the first active flow on A.\n\nEnvironment variables: `agentA`, `agentB`, `agentC` (base URLs), `provider` (`efa` on AWS, `verbs` on premises), `sourceFlowId` (optional), `domainSelectA/B/C` (optional: which domain to use on each host, by label, path, directory name or id), `apiToken` (only when agents run with `AGENT_API_TOKEN`). Everything else is filled in by the test scripts.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -38,6 +38,18 @@
     },
     {
       "key": "sourceFlowId",
+      "value": ""
+    },
+    {
+      "key": "domainSelectA",
+      "value": ""
+    },
+    {
+      "key": "domainSelectB",
+      "value": ""
+    },
+    {
+      "key": "domainSelectC",
       "value": ""
     },
     {
@@ -276,7 +288,7 @@
     },
     {
       "name": "1. Discovery",
-      "description": "What the controller reads before replicating: fabric interfaces on every host, the first MXL domain of each agent (`domainA`, `domainB`, `domainC`), and the source flow on A.\n\n**Source flow:** set `sourceFlowId` in the environment to replicate a specific flow. Left empty, 1.7 picks the first flow on A that is `active` (a media function is writing it) and `replicable` (video, audio or data). Saves `flowId` and `flowDef`.",
+      "description": "What the controller reads before replicating: fabric interfaces on every host, the MXL domain to use on each agent (`domainA`, `domainB`, `domainC`: the one named by `domainSelectA/B/C`, or the first), and the source flow on A.\n\n**Source flow:** set `sourceFlowId` in the environment to replicate a specific flow. Left empty, 1.7 picks the first flow on A that is `active` (a media function is writing it) and `replicable` (video, audio or data). Saves `flowId` and `flowDef`.",
       "item": [
         {
           "name": "1.1 A \u00b7 Fabric interfaces ({{provider}})",
@@ -417,7 +429,7 @@
                 "domains"
               ]
             },
-            "description": ""
+            "description": "Lists every MXL domain the agent serves: configured ones and those discovered under `/dev/shm` (`source`), each with its `flowCount`. Set `domainSelectA` in the environment (label, path, directory name such as `mxl2`, or id) to use a domain other than the first."
           },
           "event": [
             {
@@ -428,8 +440,11 @@
                   "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
                   "const d = pm.response.json().domains;",
                   "pm.test('A serves a domain', () => pm.expect(d.length).to.be.above(0));",
-                  "pm.collectionVariables.set('domainA', d[0].id);",
-                  "console.log('domainA =', d[0].id, d[0].label, d[0].path);"
+                  "console.log(d.map(x => `${x.label} ${x.path} ${x.flowCount} flows ${x.source} ${x.id}`).join('\\n'));",
+                  "const want = (pm.variables.get('domainSelectA') || '').trim();",
+                  "const pick = want ? d.find(x => x.id === want || x.label === want || x.path === want || x.path.endsWith('/' + want)) : d[0];",
+                  "pm.test('A domain ' + (want || '(first)') + ' found', () => pm.expect(pick, 'no domain matches ' + want).to.be.an('object'));",
+                  "if (pick) { pm.collectionVariables.set('domainA', pick.id); console.log('domainA =', pick.label, pick.path, pick.id); }"
                 ]
               }
             }
@@ -451,7 +466,7 @@
                 "domains"
               ]
             },
-            "description": ""
+            "description": "Lists every MXL domain the agent serves: configured ones and those discovered under `/dev/shm` (`source`), each with its `flowCount`. Set `domainSelectB` in the environment (label, path, directory name such as `mxl2`, or id) to use a domain other than the first."
           },
           "event": [
             {
@@ -462,8 +477,11 @@
                   "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
                   "const d = pm.response.json().domains;",
                   "pm.test('B serves a domain', () => pm.expect(d.length).to.be.above(0));",
-                  "pm.collectionVariables.set('domainB', d[0].id);",
-                  "console.log('domainB =', d[0].id, d[0].label, d[0].path);"
+                  "console.log(d.map(x => `${x.label} ${x.path} ${x.flowCount} flows ${x.source} ${x.id}`).join('\\n'));",
+                  "const want = (pm.variables.get('domainSelectB') || '').trim();",
+                  "const pick = want ? d.find(x => x.id === want || x.label === want || x.path === want || x.path.endsWith('/' + want)) : d[0];",
+                  "pm.test('B domain ' + (want || '(first)') + ' found', () => pm.expect(pick, 'no domain matches ' + want).to.be.an('object'));",
+                  "if (pick) { pm.collectionVariables.set('domainB', pick.id); console.log('domainB =', pick.label, pick.path, pick.id); }"
                 ]
               }
             }
@@ -485,7 +503,7 @@
                 "domains"
               ]
             },
-            "description": ""
+            "description": "Lists every MXL domain the agent serves: configured ones and those discovered under `/dev/shm` (`source`), each with its `flowCount`. Set `domainSelectC` in the environment (label, path, directory name such as `mxl2`, or id) to use a domain other than the first."
           },
           "event": [
             {
@@ -496,8 +514,11 @@
                   "pm.test('status is 200', () => pm.expect(pm.response.code).to.be.oneOf([200]));",
                   "const d = pm.response.json().domains;",
                   "pm.test('C serves a domain', () => pm.expect(d.length).to.be.above(0));",
-                  "pm.collectionVariables.set('domainC', d[0].id);",
-                  "console.log('domainC =', d[0].id, d[0].label, d[0].path);"
+                  "console.log(d.map(x => `${x.label} ${x.path} ${x.flowCount} flows ${x.source} ${x.id}`).join('\\n'));",
+                  "const want = (pm.variables.get('domainSelectC') || '').trim();",
+                  "const pick = want ? d.find(x => x.id === want || x.label === want || x.path === want || x.path.endsWith('/' + want)) : d[0];",
+                  "pm.test('C domain ' + (want || '(first)') + ' found', () => pm.expect(pick, 'no domain matches ' + want).to.be.an('object'));",
+                  "if (pick) { pm.collectionVariables.set('domainC', pick.id); console.log('domainC =', pick.label, pick.path, pick.id); }"
                 ]
               }
             }

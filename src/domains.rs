@@ -2,10 +2,13 @@
 //!
 //! A domain is identified by the `id` in its `domain_def.json` (AMWA BCP-007-03). The agent
 //! creates that file, with a new id, for a configured domain directory that has none.
+//! Discovered domains are never written to: one without `domain_def.json` gets an id derived
+//! from its path.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
+    sync::RwLock,
 };
 
 use serde::Serialize;
@@ -24,6 +27,16 @@ pub struct Domain {
     pub path: PathBuf,
     pub instance: mxl::MxlInstance,
     pub is_tmpfs: bool,
+    pub source: DomainSource,
+}
+
+/// How the agent knows a domain: listed in `MXL_DOMAINS`, or found under a
+/// `MXL_DOMAIN_DISCOVERY` root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DomainSource {
+    Configured,
+    Discovered,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,14 +47,21 @@ pub struct DomainView {
     pub path: String,
     pub is_tmpfs: bool,
     pub flow_count: usize,
+    pub source: DomainSource,
 }
 
+/// The domains this agent serves: the configured ones, plus every MXL domain found one
+/// level below the discovery roots (e.g. `/dev/shm/mxl2`). Discovery runs at start-up, on
+/// every domain listing and whenever an unknown domain id is requested, so domains created
+/// later appear without a restart and removed ones disappear.
 pub struct DomainRegistry {
-    domains: BTreeMap<Uuid, Domain>,
+    api: MxlApi,
+    roots: Vec<PathBuf>,
+    domains: RwLock<BTreeMap<Uuid, Domain>>,
 }
 
 impl DomainRegistry {
-    pub fn load(api: &MxlApi, entries: &[String]) -> anyhow::Result<Self> {
+    pub fn load(api: &MxlApi, entries: &[String], roots: &[String]) -> anyhow::Result<Self> {
         let mut domains = BTreeMap::new();
         for entry in entries.iter().map(|e| e.trim()).filter(|e| !e.is_empty()) {
             let (label, path) = match entry.split_once('=') {
@@ -52,55 +72,224 @@ impl DomainRegistry {
                 anyhow::anyhow!("cannot create domain directory {}: {e}", path.display())
             })?;
             let (id, def_label) = read_or_create_domain_def(&path, label.as_deref())?;
-            let path_str = path.to_string_lossy().to_string();
-            let instance = mxl::MxlInstance::new(api.clone(), &path_str, "")
-                .map_err(|e| anyhow::anyhow!("cannot open MXL domain {path_str}: {e}"))?;
-            let is_tmpfs = mxl::is_tmp_fs(api, &path_str).unwrap_or(false);
-            if !is_tmpfs {
-                tracing::warn!(domain = %path_str, "domain is not on tmpfs; MXL expects a tmpfs mount");
-            }
-            tracing::info!(domain_id = %id, path = %path_str, "domain loaded");
+            let domain = open_domain(
+                api,
+                &path,
+                id,
+                label.unwrap_or(def_label),
+                DomainSource::Configured,
+            )?;
             anyhow::ensure!(
                 !domains.contains_key(&id),
                 "two configured domains share the id {id}"
             );
-            domains.insert(
-                id,
-                Domain {
-                    id,
-                    label: label.unwrap_or(def_label),
-                    path,
-                    instance,
-                    is_tmpfs,
-                },
-            );
+            domains.insert(id, domain);
         }
+        let registry = Self {
+            api: api.clone(),
+            roots: roots
+                .iter()
+                .map(|r| r.trim())
+                .filter(|r| !r.is_empty())
+                .map(PathBuf::from)
+                .collect(),
+            domains: RwLock::new(domains),
+        };
+        registry.refresh();
         anyhow::ensure!(
-            !domains.is_empty(),
-            "no MXL domain configured (MXL_DOMAINS)"
+            registry.len() > 0,
+            "no MXL domain configured (MXL_DOMAINS) or found (MXL_DOMAIN_DISCOVERY)"
         );
-        Ok(Self { domains })
+        Ok(registry)
     }
 
-    pub fn get(&self, id: &str) -> ApiResult<&Domain> {
+    /// Re-scans the discovery roots: adds new domains, drops discovered ones that are gone.
+    pub fn refresh(&self) {
+        if self.roots.is_empty() {
+            return;
+        }
+        let found = discover(&self.roots);
+        let mut map = self.domains.write().expect("domain registry lock");
+        let known: HashSet<PathBuf> = map.values().map(|d| canonical(&d.path)).collect();
+        for path in found {
+            if known.contains(&path) {
+                continue;
+            }
+            let (id, label) = discovered_identity(&path);
+            if let Some(other) = map.get(&id) {
+                tracing::warn!(path = %path.display(), other = %other.path.display(), %id,
+                    "skipping discovered domain: its id is already served");
+                continue;
+            }
+            match open_domain(&self.api, &path, id, label, DomainSource::Discovered) {
+                Ok(d) => {
+                    map.insert(id, d);
+                }
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "cannot open discovered domain")
+                }
+            }
+        }
+        map.retain(|id, d| {
+            let keep = d.source == DomainSource::Configured || d.path.is_dir();
+            if !keep {
+                tracing::info!(domain_id = %id, path = %d.path.display(), "discovered domain removed");
+            }
+            keep
+        });
+    }
+
+    pub fn get(&self, id: &str) -> ApiResult<Domain> {
         let uuid = Uuid::parse_str(id).map_err(|_| {
             ApiError::bad_request("invalid-id", format!("'{id}' is not a domain UUID"))
         })?;
-        self.domains.get(&uuid).ok_or_else(|| {
-            ApiError::not_found(
-                "domain-not-found",
-                format!("domain {id} is not served by this agent"),
-            )
-        })
+        if let Some(d) = self
+            .domains
+            .read()
+            .expect("domain registry lock")
+            .get(&uuid)
+        {
+            return Ok(d.clone());
+        }
+        self.refresh();
+        self.domains
+            .read()
+            .expect("domain registry lock")
+            .get(&uuid)
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::not_found(
+                    "domain-not-found",
+                    format!("domain {id} is not served by this agent"),
+                )
+            })
     }
 
-    pub fn all(&self) -> impl Iterator<Item = &Domain> {
-        self.domains.values()
+    /// All domains, after a discovery scan.
+    pub fn all(&self) -> Vec<Domain> {
+        self.refresh();
+        self.domains
+            .read()
+            .expect("domain registry lock")
+            .values()
+            .cloned()
+            .collect()
     }
 
     pub fn len(&self) -> usize {
-        self.domains.len()
+        self.domains.read().expect("domain registry lock").len()
     }
+
+    pub fn roots(&self) -> Vec<String> {
+        self.roots
+            .iter()
+            .map(|r| r.to_string_lossy().to_string())
+            .collect()
+    }
+}
+
+fn open_domain(
+    api: &MxlApi,
+    path: &Path,
+    id: Uuid,
+    label: String,
+    source: DomainSource,
+) -> anyhow::Result<Domain> {
+    let path_str = path.to_string_lossy().to_string();
+    let instance = mxl::MxlInstance::new(api.clone(), &path_str, "")
+        .map_err(|e| anyhow::anyhow!("cannot open MXL domain {path_str}: {e}"))?;
+    let is_tmpfs = mxl::is_tmp_fs(api, &path_str).unwrap_or(false);
+    if !is_tmpfs {
+        tracing::warn!(domain = %path_str, "domain is not on tmpfs; MXL expects a tmpfs mount");
+    }
+    tracing::info!(domain_id = %id, path = %path_str, ?source, "domain loaded");
+    Ok(Domain {
+        id,
+        label,
+        path: path.to_path_buf(),
+        instance,
+        is_tmpfs,
+        source,
+    })
+}
+
+fn canonical(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Directories one level below each root that hold an MXL domain: a `domain_def.json`, or at
+/// least one `<uuid>.mxl-flow` directory. Other directories (for example EC2 Instance
+/// Connect's `eic-hostkey-*`) are only listed, never opened or written to.
+fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in rd.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            if name.starts_with('.') || !is_dir {
+                continue;
+            }
+            let path = entry.path();
+            if is_mxl_domain(&path) {
+                out.push(canonical(&path));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn is_mxl_domain(path: &Path) -> bool {
+    if path.join("domain_def.json").is_file() {
+        return true;
+    }
+    std::fs::read_dir(path)
+        .map(|rd| {
+            rd.filter_map(Result::ok).any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".mxl-flow")
+                    .is_some_and(|id| Uuid::parse_str(id).is_ok())
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Id and label of a discovered domain, without writing to it: from its `domain_def.json`
+/// when that is valid, otherwise an id derived from the path (stable across restarts) and
+/// the directory name.
+fn discovered_identity(path: &Path) -> (Uuid, String) {
+    let dir_name = path
+        .file_name()
+        .map(|f| f.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if let Some(v) = std::fs::read_to_string(path.join("domain_def.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    {
+        if let Some(id) = v
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            let label = v
+                .get("label")
+                .and_then(Value::as_str)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .unwrap_or(dir_name);
+            return (id, label);
+        }
+    }
+    let id = Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("mxl-domain:{}", path.to_string_lossy()).as_bytes(),
+    );
+    (id, dir_name)
 }
 
 fn read_or_create_domain_def(path: &Path, label: Option<&str>) -> anyhow::Result<(Uuid, String)> {
@@ -204,6 +393,7 @@ impl Domain {
             path: self.path.to_string_lossy().to_string(),
             is_tmpfs: self.is_tmpfs,
             flow_count: self.flow_ids().len(),
+            source: self.source,
         }
     }
 

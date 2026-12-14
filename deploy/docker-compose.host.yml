@@ -1,5 +1,5 @@
 # One agent on a real MXL host. Run one copy on every server; media functions on the host
-# share /dev/shm/mxl with it.
+# share /dev/shm with it. Every MXL domain under /dev/shm is served (/dev/shm/mxl, /dev/shm/mxl2, ...).
 #
 # The provider must be an RDMA provider:
 #   AWS (EFA):                      FABRICS_PROVIDER=efa docker compose -f deploy/docker-compose.host.yml up -d
@@ -24,11 +24,12 @@ services:
     devices:
       - /dev/infiniband:/dev/infiniband
     volumes:
-      - /dev/shm/mxl:/dev/shm/mxl   # the host's MXL domain (must be tmpfs)
+      - /dev/shm:/dev/shm           # all MXL domains on the host (tmpfs), found by discovery
     environment:
       AGENT_NODE_ID: ${AGENT_NODE_ID:-}
       AGENT_LISTEN: 0.0.0.0:8080
-      MXL_DOMAINS: /dev/shm/mxl
+      MXL_DOMAINS: /dev/shm/mxl     # always served (created if missing)
+      MXL_DOMAIN_DISCOVERY: /dev/shm   # plus every other MXL domain under /dev/shm (mxl2, mxl3, ...)
       FABRICS_PROVIDER: ${FABRICS_PROVIDER:?set FABRICS_PROVIDER to efa (AWS) or verbs (on premises)}
       FABRICS_NODE: ${FABRICS_NODE:-}
       FABRICS_INTERFACE_ALLOWLIST: ${FABRICS_NODE:-}

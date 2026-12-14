@@ -150,6 +150,7 @@ async fn info(State(s): State<SharedState>) -> Json<Value> {
         "mxlVersion": s.mxl_version,
         "startedAt": s.started_at,
         "defaultProvider": s.config.default_provider,
+        "domainDiscovery": s.domains.roots(),
         "fabricNode": s.config.fabric_node,
         "targetPorts": s.config.target_ports,
         "targetPortsInUse": s.ports.in_use(),
@@ -169,7 +170,12 @@ async fn list_interfaces(
     Query(q): Query<InterfaceQuery>,
 ) -> ApiResult<Json<Value>> {
     let list = blocking(move || {
-        let domain = s.domains.all().next().expect("at least one domain").clone();
+        let domain = s
+            .domains
+            .all()
+            .into_iter()
+            .next()
+            .ok_or_else(|| ApiError::internal("no-domain", "no MXL domain is served"))?;
         let fabrics = domain
             .instance
             .create_fabrics_instance(&s.fabrics_api)
@@ -183,7 +189,8 @@ async fn list_interfaces(
 // ---- domains and flows --------------------------------------------------------------------
 
 async fn list_domains(State(s): State<SharedState>) -> ApiResult<Json<Value>> {
-    let list = blocking(move || Ok(s.domains.all().map(|d| d.view()).collect::<Vec<_>>())).await?;
+    let list =
+        blocking(move || Ok(s.domains.all().iter().map(|d| d.view()).collect::<Vec<_>>())).await?;
     Ok(Json(json!({ "domains": list })))
 }
 

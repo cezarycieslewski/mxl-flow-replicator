@@ -34,7 +34,7 @@ Every identifier the orchestrator stores comes from an agent response; none has 
 | --- | --- | --- | --- |
 | Node | One host running one agent | `nodeId` from `GET /agent/v1/info` (`AGENT_NODE_ID`, default host name) | Host |
 | Agent address | Base URL of the Agent API | Configured in the orchestrator, e.g. `http://3.75.32.63:8080` | Host |
-| Domain | An MXL domain directory on a node (tmpfs, e.g. `/dev/shm/mxl`) | `domainId`: UUID from the domain's `domain_def.json` (AMWA BCP-007-03) | Persistent while the directory exists; recreated with a new id after a reboot empties `/dev/shm` |
+| Domain | An MXL domain directory on a node (tmpfs, e.g. `/dev/shm/mxl`, `/dev/shm/mxl2`). The agent serves the configured ones and every MXL domain it finds under `/dev/shm` | `domainId`: UUID from the domain's `domain_def.json` (AMWA BCP-007-03); for a discovered domain without one, a UUID derived from its path | Persistent while the directory exists; recreated with a new id after a reboot empties `/dev/shm` |
 | Flow | One media flow (video, audio, data) in a domain | `flowId`: UUID from the flow's NMOS `flow_def.json` | While its writer runs |
 | Replica | The copy of a source flow in the destination domain | Same `flowId` as the source | While its target exists |
 | Target | Destination-side object: replica writer + Fabrics receiver | `targetId`: UUID from `POST /targets` | Until deleted or the agent restarts |
@@ -127,7 +127,7 @@ Base path `/agent/v1`, JSON in and out, field names in camelCase. When the agent
 | GET | `/metrics` | Prometheus text, prefix `mxl_replicator_` | 200 |
 | GET | `/agent/v1/info` | `nodeId`, agent and MXL versions, defaults, `authRequired` | 200 |
 | GET | `/agent/v1/interfaces?provider=&node=` | Fabric interfaces with `remoteWrite` capability | 200 |
-| GET | `/agent/v1/domains` | Domains served by the node | 200 |
+| GET | `/agent/v1/domains` | Every MXL domain on the node: configured (`MXL_DOMAINS`) and discovered under `/dev/shm`, each with `flowCount` and `source`; rescans on every call | 200 |
 | GET | `/agent/v1/domains/{domainId}` | One domain | 200 |
 | GET | `/agent/v1/domains/{domainId}/flows` | Flows in a domain | 200 |
 | GET | `/agent/v1/domains/{domainId}/flows/{flowId}` | Flow detail: definition, rate, ring, `headIndex`, `currentIndex` | 200 |
@@ -339,14 +339,14 @@ Always in this order: detach on the source, delete the initiator if no other des
 
 ## Deployment and network prerequisites
 
-One agent container runs on every MXL host, next to the media functions, sharing the host's MXL domain.
+One agent container runs on every MXL host, next to the media functions, sharing the host's `/dev/shm`: it serves `/dev/shm/mxl` and every other MXL domain there (`/dev/shm/mxl2`, `/dev/shm/mxl3`, …), each listed with its flow count.
 
 AWS (EFA):
 
 ```bash
 docker run -d --name mxl-agent --restart unless-stopped \
   --network host --device /dev/infiniband --cap-add IPC_LOCK --ulimit memlock=-1 \
-  -v /dev/shm/mxl:/dev/shm/mxl \
+  -v /dev/shm:/dev/shm \
   -e AGENT_NODE_ID=node-a -e MXL_DOMAINS=studio-a=/dev/shm/mxl \
   -e FABRICS_PROVIDER=efa -e AGENT_API_TOKEN=<secret> \
   ghcr.io/cezarycieslewski/mxl-flow-replicator:latest
@@ -357,7 +357,7 @@ On premises (verbs, RoCE or InfiniBand):
 ```bash
 docker run -d --name mxl-agent --restart unless-stopped \
   --network host --device /dev/infiniband --cap-add IPC_LOCK --ulimit memlock=-1 \
-  -v /dev/shm/mxl:/dev/shm/mxl \
+  -v /dev/shm:/dev/shm \
   -e AGENT_NODE_ID=node-a -e MXL_DOMAINS=studio-a=/dev/shm/mxl \
   -e FABRICS_PROVIDER=verbs -e FABRICS_NODE=10.130.40.12 -e FABRICS_INTERFACE_ALLOWLIST=10.130.40.12 \
   -e AGENT_API_TOKEN=<secret> \
@@ -370,9 +370,10 @@ docker run -d --name mxl-agent --restart unless-stopped \
 | --- | --- | --- |
 | `--network host` | Required | Fabric traffic and the API use the host's interfaces |
 | `--device /dev/infiniband`, `IPC_LOCK`, `memlock=-1` | Required for `efa` and `verbs` | RDMA device access and memory registration |
-| `-v /dev/shm/mxl:/dev/shm/mxl` | The same path the media functions use | The replica must appear in their domain |
+| `-v /dev/shm:/dev/shm` | The host's whole `/dev/shm` | The agent must see every domain the media functions use; replicas appear in them |
 | `AGENT_NODE_ID` | Unique per host | Shown in `/info`, events and metrics |
-| `MXL_DOMAINS` | `label=path`, comma separated | One agent can serve several domains |
+| `MXL_DOMAINS` | `label=path`, comma separated (default `/dev/shm/mxl`) | Always served, created if missing; the label names it in the API |
+| `MXL_DOMAIN_DISCOVERY` | Default `/dev/shm`; empty disables | Every sub-directory with a `domain_def.json` or `*.mxl-flow` flows is served too (e.g. `mxl2`, `mxl3`); new and removed domains are picked up without a restart; discovered domains are never written to |
 | `FABRICS_PROVIDER` | `efa` on AWS, `verbs` on premises; `auto` picks the best RDMA interface; `tcp` for test set-ups only | Default when a request names none; the agent logs a warning when it is `tcp` |
 | `FABRICS_NODE` | Unset for `efa`; the RDMA NIC's IP for `verbs` on multi-port hosts | Chooses the NIC; an IP here makes EFA interface lookup fail |
 | `FABRICS_INTERFACE_ALLOWLIST` | Same IP as `FABRICS_NODE`, or unset | Stops requests binding other NICs |

@@ -164,14 +164,16 @@ function renderInventory() {
   for (const h of inventory.hosts) {
     const card = el("div", "host"); const head = el("div", "host-head");
     head.append(el("span", "dot " + (h.reachable ? "ok" : "bad")), el("b", null, h.name),
-      el("span", "meta", h.reachable ? `${h.url} · node ${h.nodeId} · agent ${h.agentVersion}` : `${h.url} · ${h.error}`));
+      el("span", "meta", h.reachable ? `${h.url} · node ${h.nodeId} · agent ${h.agentVersion} · ${h.domains.length} domain${h.domains.length === 1 ? "" : "s"}` : `${h.url} · ${h.error}`));
     card.append(head);
     if (h.reachable && !h.domains.length) card.append(el("div", "domain empty", "No MXL domains."));
     for (const d of h.domains) {
       const dom = el("div", "domain"); const dh = el("div", "domain-head");
-      dh.append(el("b", null, domainName(d)), document.createTextNode(`  ${d.path || ""} · ${short(d.id)}`));
+      const n = d.flowCount != null ? d.flowCount : d.flows.length;
+      dh.append(el("b", null, domainName(d)), document.createTextNode(`  ${d.path || ""} · ${n} flow${n === 1 ? "" : "s"} · ${short(d.id)}`));
+      if (d.source === "discovered") { const t = el("span", "tag", "discovered"); t.title = "Found by the agent under its discovery root (MXL_DOMAIN_DISCOVERY)"; dh.append(document.createTextNode(" "), t); }
       dom.append(dh);
-      if (!d.flows.length) dom.append(el("div", "empty", "No flows in this domain."));
+      if (!d.flows.length) dom.append(el("div", "empty", n ? `No readable flows (${n} flow director${n === 1 ? "y" : "ies"} without a valid flow_def.json).` : "No flows in this domain."));
       for (const f of d.flows) {
         flows++;
         const can = f.active && f.replicable;
@@ -225,7 +227,8 @@ function renderDomains() {
     let why = "";
     if (selected && h.name === selected.host && d.id === selected.domainId) why = "source domain";
     else if (selected && d.flows.some((f) => f.id === selected.flowId)) why = "already has this flow";
-    const o = el("option", null, `${domainName(d)}  (${d.path || short(d.id)})` + (why ? ` · ${why}` : "")); o.value = d.id; o.disabled = !!why;
+    const n = d.flowCount != null ? d.flowCount : d.flows.length;
+    const o = el("option", null, `${domainName(d)}  (${d.path || short(d.id)}, ${n} flow${n === 1 ? "" : "s"})` + (why ? ` · ${why}` : "")); o.value = d.id; o.disabled = !!why;
     if (!why && !firstOk) firstOk = d.id;
     domSel.append(o);
   }

@@ -154,6 +154,7 @@ Every flag is also an environment variable.
 | `AGENT_LISTEN` | `0.0.0.0:8080` | Agent API address |
 | `AGENT_NODE_ID` | host name | Node identity reported to the controller |
 | `MXL_DOMAINS` | `/dev/shm/mxl` | Comma-separated `path` or `label=path`. A directory without `domain_def.json` gets one with a new id |
+| `MXL_DOMAIN_DISCOVERY` | `/dev/shm` | Directories scanned for more MXL domains, comma separated: every sub-directory holding a `domain_def.json` or `*.mxl-flow` flows is served too, and rescanned on each domain listing. Discovered domains are never written to; one without `domain_def.json` gets an id derived from its path. Empty disables discovery |
 | `MXL_LIB` / `MXL_FABRICS_LIB` | `libmxl.so` / `libmxl-fabrics.so` | MXL libraries, loaded at runtime |
 | `FABRICS_PROVIDER` | `auto` | Default provider: `efa` (AWS), `verbs` (on premises), `auto` (best RDMA interface), or `tcp`/`shm` for testing only |
 | `FABRICS_NODE` | — | Default local fabric address: the RDMA NIC's IP for `verbs` and `tcp`; leave unset for `efa` |
@@ -166,7 +167,7 @@ Every flag is also an environment variable.
 
 ## Running on RDMA hosts
 
-Run one agent per server with [`deploy/docker-compose.host.yml`](deploy/docker-compose.host.yml): host networking, `/dev/infiniband`, `IPC_LOCK`, unlimited memlock, and the host's `/dev/shm/mxl` (tmpfs) shared with the media functions. On premises set `FABRICS_PROVIDER=verbs` (RoCEv2 or InfiniBand, e.g. NVIDIA ConnectX) and, on hosts with several RDMA ports, `FABRICS_NODE` to the RDMA NIC's IP. On AWS set `FABRICS_PROVIDER=efa` and leave `FABRICS_NODE` unset; the EFA security group needs inbound and outbound rules that reference the group itself. Hosts need a disciplined `CLOCK_TAI` (PTP), because grain indices are TAI-based. For RoCE, apply the DSCP/PFC settings from the MXL Fabrics getting-started guide.
+Run one agent per server with [`deploy/docker-compose.host.yml`](deploy/docker-compose.host.yml): host networking, `/dev/infiniband`, `IPC_LOCK`, unlimited memlock, and the host's whole `/dev/shm` (tmpfs) shared with the media functions, so every MXL domain there is served. On premises set `FABRICS_PROVIDER=verbs` (RoCEv2 or InfiniBand, e.g. NVIDIA ConnectX) and, on hosts with several RDMA ports, `FABRICS_NODE` to the RDMA NIC's IP. On AWS set `FABRICS_PROVIDER=efa` and leave `FABRICS_NODE` unset; the EFA security group needs inbound and outbound rules that reference the group itself. Hosts need a disciplined `CLOCK_TAI` (PTP), because grain indices are TAI-based. For RoCE, apply the DSCP/PFC settings from the MXL Fabrics getting-started guide.
 
 ## Building without Docker
 

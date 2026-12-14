@@ -27,6 +27,16 @@ pub struct Config {
     )]
     pub domains: Vec<String>,
 
+    /// Directories scanned for further MXL domains, comma separated: every sub-directory
+    /// holding a `domain_def.json` or `*.mxl-flow` flows is served too. Empty disables it.
+    #[arg(
+        long,
+        env = "MXL_DOMAIN_DISCOVERY",
+        default_value = "/dev/shm",
+        value_delimiter = ','
+    )]
+    pub domain_discovery: Vec<String>,
+
     /// Path or file name of the MXL core library, loaded at runtime.
     #[arg(long, env = "MXL_LIB", default_value = "libmxl.so")]
     pub mxl_lib: String,

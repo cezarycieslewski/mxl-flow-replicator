@@ -88,10 +88,12 @@ The agent has been run over EFA between two `g6.8xlarge` instances. On AWS alway
 docker run -d --name mxl-replicator-agent --network host --ipc host \
   --device /dev/infiniband:/dev/infiniband \
   --cap-add IPC_LOCK --ulimit memlock=-1 \
-  -v /dev/shm/mxl:/dev/shm/mxl \
+  -v /dev/shm:/dev/shm \
   -e MXL_DOMAINS=/dev/shm/mxl -e FABRICS_PROVIDER=efa \
   ghcr.io/cezarycieslewski/mxl-flow-replicator:latest
 ```
+
+Mounting all of `/dev/shm` lets the agent serve every MXL domain on the instance (`/dev/shm/mxl`, `/dev/shm/mxl2`, …): it finds them on its own.
 
 Then check, in this order:
 

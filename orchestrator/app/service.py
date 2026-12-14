@@ -158,7 +158,8 @@ class Orchestrator:
                                        and r["destination"]["domainId"] == d["id"]), None)
                 f["replications"] = sum(1 for r in self.reps.values() if r["flowId"] == f["id"]
                                         and r["source"]["host"] == name and r["source"]["domainId"] == d["id"])
-            return {"id": d["id"], "label": d.get("label"), "path": d.get("path"), "flows": flows}
+            return {"id": d["id"], "label": d.get("label"), "path": d.get("path"), "source": d.get("source"),
+                    "flowCount": d.get("flowCount", len(flows)), "flows": flows}
 
         out["domains"] = list(await asyncio.gather(*(domain(d) for d in doms.get("domains", []))))
         return out
